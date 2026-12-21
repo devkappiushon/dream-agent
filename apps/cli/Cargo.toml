@@ -1,0 +1,48 @@
+[package]
+name = "dream-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+dream-runtime = { path = "../../core/runtime" }
+dream-providers = { path = "../../providers" }
+dream-memory = { path = "../../memory" }
+dream-sessions = { path = "../../core/sessions" }
+dream-reasoning = { path = "../../core/reasoning" }
+dream-tools = { path = "../../tools" }
+dream-permissions = { path = "../../core/permissions" }
+dream-api = { path = "../../protocols/api" }
+dream-mcp = { path = "../../protocols/mcp" }
+dream-sandbox = { path = "../../runtimes/containers" }
+dream-checkpoints = { path = "../../core/checkpoints" }
+dream-research = { path = "../../core/research" }
+dream-orchestrator = { path = "../../core/orchestrator" }
+dream-browser = { path = "../../tools/browser" }
+dream-computer = { path = "../../tools/computer" }
+dream-agents = { path = "../../agents" }
+dream-skills = { path = "../../core/skills" }
+dream-plugin-sdk = { path = "../../core/plugin-sdk" }
+dream-wasm = { path = "../../runtimes/wasm" }
+dream-lua = { path = "../../runtimes/lua" }
+dream-workflows = { path = "../../core/workflows" }
+dream-monitor = { path = "../../core/monitor" }
+dream-voice = { path = "../../core/voice" }
+dream-vision = { path = "../../core/vision" }
+dream-creative = { path = "../../core/creative" }
+dream-cron = { path = "../../core/cron" }
+dream-remote = { path = "../../core/remote" }
+dream-analysis = { path = "../../core/analysis" }
+dream-doctor = { path = "../../core/doctor" }
+dream-benchmarks = { path = "../../core/benchmarks" }
+
+[[bin]]
+name = "dream"
+path = "src/main.rs"

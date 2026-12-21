@@ -1,0 +1,20 @@
+name: morning-brief
+description: Every morning, research important AI developments and prepare a summary.
+# Workflow format (Phase 3: visual builder + natural-language creation).
+# Phase 1: this file is a documented example only; the scheduler runs
+# interval tasks defined in code (see core/scheduler).
+schedule:
+  interval_secs: 86400
+steps:
+  - name: research
+    agent: researcher
+    goal: Research important AI developments from the last 24 hours
+  - name: verify
+    agent: reviewer
+    goal: Verify the research against at least two independent sources
+  - name: summarize
+    agent: documentation
+    goal: Write a summary report to reports/morning-brief.md
+  - name: notify
+    agent: ceo
+    goal: Notify the user that the morning brief is ready

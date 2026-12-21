@@ -1,0 +1,30 @@
+[package]
+name = "dream-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+tower-http.workspace = true
+tokio-stream.workspace = true
+tower = "0.5"
+dream-runtime = { path = "../../core/runtime" }
+dream-reasoning = { path = "../../core/reasoning" }
+dream-providers = { path = "../../providers" }
+dream-permissions = { path = "../../core/permissions" }
+dream-memory = { path = "../../memory" }
+dream-sessions = { path = "../../core/sessions" }
+dream-tools = { path = "../../tools" }
+dream-skills = { path = "../../core/skills" }
+dream-mcp = { path = "../mcp" }
+dream-http = { path = "../../core/http" }
+dream-workflows = { path = "../../core/workflows" }
+dream-monitor = { path = "../../core/monitor" }
+dream-voice = { path = "../../core/voice" }
+dream-cron = { path = "../../core/cron" }
+dream-remote = { path = "../../core/remote" }

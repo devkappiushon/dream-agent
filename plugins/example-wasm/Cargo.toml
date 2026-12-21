@@ -1,0 +1,12 @@
+[package]
+name = "example-wasm"
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+description = "Dream Agent example WASM plugin: a pure-compute add plugin (no imports, no host access beyond the ABI)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "s"

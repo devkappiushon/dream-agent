@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dream Agent — Desktop</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #0f1115; color: #e6e6e6; }
+  header { padding: 10px 16px; background: #171a21; display: flex; gap: 12px; align-items: center; }
+  header b { font-size: 16px; }
+  header .muted { color: #9aa; font-size: 13px; }
+  button { background: #2f6feb; color: #fff; border: none; padding: 6px 12px; border-radius: 6px; cursor: pointer; }
+  #warn { padding: 24px; }
+  iframe { border: 0; width: 100%; height: calc(100vh - 48px); display: none; }
+  code { background: #22262f; padding: 2px 6px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <b>Dream Agent</b>
+  <span class="muted" id="status">checking backend…</span>
+  <span style="flex:1"></span>
+  <button onclick="openInBrowser()">Open in browser</button>
+</header>
+<div id="warn">
+  <h2>Backend not reachable</h2>
+  <p>The desktop shell is a window onto the Dream Agent API. Start the backend first:</p>
+  <pre><code>dream serve</code>   # serves the API + dashboard on http://127.0.0.1:8080</pre>
+  <p>Then reload this window. The dashboard will appear here, served live from the API — no separate build step.</p>
+</div>
+<iframe id="dash" src="http://127.0.0.1:8080/"></iframe>
+<script>
+async function check() {
+  try {
+    const res = await fetch('http://127.0.0.1:8080/health');
+    const body = await res.json();
+    document.getElementById('status').textContent = 'backend: ' + body.status + ' (v' + body.version + ')';
+    document.getElementById('warn').style.display = 'none';
+    document.getElementById('dash').style.display = 'block';
+  } catch (e) {
+    document.getElementById('status').textContent = 'backend not reachable — start it with `dream serve`';
+  }
+}
+function openInBrowser() { window.open('http://127.0.0.1:8080/', '_blank'); }
+check();
+setInterval(check, 5000);
+</script>
+</body>
+</html>

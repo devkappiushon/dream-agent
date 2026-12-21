@@ -1,0 +1,66 @@
+[workspace]
+resolver = "2"
+members = [
+  "core/events",
+  "core/permissions",
+  "core/sessions",
+  "core/reasoning",
+  "core/scheduler",
+  "core/orchestrator",
+  "core/runtime",
+  "memory",
+  "providers",
+  "tools",
+  "tools/browser",
+  "tools/computer",
+  "agents",
+  "runtimes/lua",
+  "runtimes/wasm",
+  "runtimes/containers",
+  "core/checkpoints",
+  "core/research",
+  "core/http",
+  "core/skills",
+  "core/plugin-sdk",
+  "core/workflows",
+  "core/monitor",
+  "core/voice",
+  "core/vision",
+  "core/creative",
+  "core/cron",
+  "core/remote",
+  "core/analysis",
+  "core/doctor",
+  "core/benchmarks",
+  "protocols/mcp",
+  "protocols/api",
+  "apps/cli",
+]
+exclude = ["apps/desktop", "apps/web", "plugins/example-wasm"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "process", "time", "sync", "io-util", "io-std", "net"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ureq = { version = "2", features = ["json"] }
+url = "2"
+libc = "0.2"
+webpki-roots = "0.26"
+mlua = { version = "0.10", features = ["lua54", "vendored"] }
+wasmtime = "36"
+axum = { version = "0.8", features = ["json"] }
+tower-http = { version = "0.6", features = ["cors"] }
+tokio-stream = "0.1"
+
+[profile.dev]
+debug = false

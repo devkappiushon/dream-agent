@@ -1,0 +1,10 @@
+[package]
+name = "dream-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+anyhow.workspace = true
+wasmtime.workspace = true

@@ -1,0 +1,17 @@
+/target
+**/target
+*.db
+*.db-journal
+.dream-agent/
+dist/
+node_modules/
+.DS_Store
+
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12

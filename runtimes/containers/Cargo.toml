@@ -1,0 +1,11 @@
+[package]
+name = "dream-sandbox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+libc = "0.2"

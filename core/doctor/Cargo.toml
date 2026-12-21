@@ -1,0 +1,10 @@
+[package]
+name = "dream-doctor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+anyhow = { workspace = true }
+dream-sandbox = { path = "../../runtimes/containers" }

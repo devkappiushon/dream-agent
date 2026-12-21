@@ -1,0 +1,12 @@
+[package]
+name = "dream-memory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+anyhow.workspace = true
+dream-http = { path = "../core/http" }

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Dream Agent",
+  "version": "1.0.0",
+  "identifier": "com.dreamagent.desktop",
+  "build": {
+    "frontendDist": "../frontend",
+    "devUrl": "http://127.0.0.1:8080",
+    "beforeDevCommand": "",
+    "beforeBuildCommand": ""
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Dream Agent",
+        "width": 1280,
+        "height": 860,
+        "minWidth": 800,
+        "minHeight": 600
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' http://127.0.0.1:8080; style-src 'self' 'unsafe-inline' http://127.0.0.1:8080; script-src 'self' 'unsafe-inline' http://127.0.0.1:8080"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "category": "DeveloperTool",
+    "shortDescription": "Dream Agent — autonomous AI operating system, desktop shell",
+    "longDescription": "Tauri desktop shell for Dream Agent. The shell is a window onto the local Dream Agent API and web dashboard (dream serve on 127.0.0.1:8080); all agent work happens in the Rust core.",
+    "targets": ["msi", "nsis", "deb", "appimage", "dmg", "app"],
+    "windows": { "nsis": { "installMode": "currentUser" } },
+    "linux": { "deb": { "depends": [] } }
+  }
+}

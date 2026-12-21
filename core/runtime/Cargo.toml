@@ -1,0 +1,21 @@
+[package]
+name = "dream-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+dream-events = { path = "../../core/events" }
+dream-permissions = { path = "../../core/permissions" }
+dream-memory = { path = "../../memory" }
+dream-providers = { path = "../../providers" }
+dream-tools = { path = "../../tools" }
+dream-reasoning = { path = "../../core/reasoning" }
+dream-orchestrator = { path = "../../core/orchestrator" }
+dream-sessions = { path = "../../core/sessions" }
+dream-checkpoints = { path = "../../core/checkpoints" }
+dream-sandbox = { path = "../../runtimes/containers" }

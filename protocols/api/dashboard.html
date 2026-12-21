@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dream Agent — Dashboard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #0f1115; color: #e6e6e6; }
+  header { padding: 12px 20px; background: #171a21; display: flex; gap: 16px; align-items: baseline; flex-wrap: wrap; }
+  header h1 { font-size: 20px; margin: 0; }
+  header .sub { color: #9aa; font-size: 13px; }
+  nav { display: flex; gap: 4px; padding: 8px 20px; background: #14161c; flex-wrap: wrap; }
+  nav button { background: #22262f; color: #ddd; border: 1px solid #333; padding: 6px 12px; cursor: pointer; border-radius: 6px; }
+  nav button.active { background: #2f6feb; color: #fff; border-color: #2f6feb; }
+  main { padding: 16px 20px; max-width: 1100px; }
+  section { display: none; } section.active { display: block; }
+  .card { background: #171a21; border: 1px solid #2a2f3a; border-radius: 8px; padding: 14px; margin-bottom: 14px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+  .stat b { font-size: 24px; display: block; }
+  .stat span { color: #9aa; font-size: 13px; }
+  input, textarea, select { background: #0f1115; color: #e6e6e6; border: 1px solid #333; border-radius: 6px; padding: 8px; width: 100%; box-sizing: border-box; }
+  button.go { background: #2f6feb; color: #fff; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; }
+  button.small { background: #22262f; color: #ddd; border: 1px solid #333; padding: 4px 10px; border-radius: 6px; cursor: pointer; }
+  pre { background: #0a0c10; padding: 10px; border-radius: 6px; overflow: auto; max-height: 400px; white-space: pre-wrap; }
+  table { border-collapse: collapse; width: 100%; } td, th { border-bottom: 1px solid #2a2f3a; padding: 6px 8px; text-align: left; font-size: 14px; }
+  .err { color: #ff8a80; } .ok { color: #7ee2a8; } .muted { color: #9aa; font-size: 13px; }
+  .pill { display: inline-block; background: #22262f; border-radius: 10px; padding: 2px 8px; font-size: 12px; margin-right: 4px; }
+  svg text { fill: #cdd; font-size: 11px; } svg circle { fill: #2f6feb; } svg line { stroke: #555; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Dream Agent</h1>
+  <span class="sub" id="hdr-status">connecting…</span>
+  <span class="sub" id="hdr-mode"></span>
+  <span class="sub">Live data is polled every 10 s (no WebSocket streaming).</span>
+  <span style="flex:1"></span>
+  <input id="token" placeholder="API token (if DREAM_API_TOKEN is set)" style="width:260px" type="password">
+  <button class="small" onclick="saveToken()">Save token</button>
+</header>
+<nav id="tabs">
+  <button data-tab="home" class="active">Home</button>
+  <button data-tab="run">Run a goal</button>
+  <button data-tab="sessions">Sessions</button>
+  <button data-tab="memory">Memory explorer</button>
+  <button data-tab="tools">Tools</button>
+  <button data-tab="skills">Skills</button>
+  <button data-tab="workflows">Workflows</button>
+  <button data-tab="monitor">Monitor</button>
+  <button data-tab="voice">Voice</button>
+  <button data-tab="workspace">Workspace</button>
+</nav>
+<main>
+  <section id="tab-home" class="active">
+    <div class="card"><h2>System status</h2><div class="grid" id="home-stats"></div><p class="muted" id="home-note"></p></div>
+    <div class="card"><h2>Recent activity (event journal)</h2><div id="home-activity"></div></div>
+  </section>
+
+  <section id="tab-run">
+    <div class="card"><h2>Run a goal</h2>
+      <p class="muted">Runs with the Demo provider unless the server was started with a provider key in the environment. Runs are synchronous: the request returns when the run finishes.</p>
+      <input id="goal" placeholder="e.g. List the files in this project and write a summary to summary.md">
+      <p><button class="go" onclick="runGoal()">Run goal</button>
+      <button class="small" onclick="planGoal()">Plan only</button></p>
+      <pre id="run-out">No run yet.</pre>
+    </div>
+  </section>
+
+  <section id="tab-sessions">
+    <div class="card"><h2>Sessions</h2><div id="sessions-list"></div></div>
+  </section>
+
+  <section id="tab-memory">
+    <div class="card"><h2>Memory search</h2>
+      <input id="mem-q" placeholder="search memory…" oninput="memorySearch()">
+      <p><label><input type="checkbox" id="mem-vector" onchange="memorySearch()"> vector search (shows embedding mode)</label></p>
+      <div id="mem-results"></div>
+    </div>
+    <div class="card"><h2>Knowledge graph</h2><p class="muted">Nodes are facts and decisions; edges are typed relations from memory. Rendered from the real graph in memory.db.</p><div id="graph"></div></div>
+    <div class="card"><h2>Decision history (with reasons)</h2><div id="decisions"></div></div>
+  </section>
+
+  <section id="tab-tools">
+    <div class="card"><h2>Tools</h2><div id="tools-list"></div></div>
+    <div class="card"><h2>MCP status</h2><p class="muted">The API serves MCP over SSE at <code>/mcp/sse</code> (protocol 2026-03-19). The server exposes the full tool registry with permission checks. Use <code>dream mcp sse &lt;url&gt;/mcp/sse</code> from the CLI to connect.</p><div id="mcp-status"></div></div>
+  </section>
+
+  <section id="tab-skills">
+    <div class="card"><h2>Installed skills</h2><div id="skills-list"></div></div>
+  </section>
+
+  <section id="tab-workflows">
+    <div class="card"><h2>Workflows</h2><div id="wf-list"></div></div>
+    <div class="card"><h2>Visual editor</h2>
+      <p class="muted">Add steps, set dependencies, save as JSON into <code>workflows/</code> in the workspace, then run it. Steps run in dependency order; dependents of a failed step are skipped.</p>
+      <p><input id="wf-name" placeholder="workflow name" value="my-workflow"></p>
+      <div id="wf-steps"></div>
+      <p>
+        <input id="wf-step-id" placeholder="step id" style="width:120px">
+        <select id="wf-step-kind" style="width:120px"><option>tool</option><option>skill</option><option>research</option><option>run</option><option>team</option></select>
+        <input id="wf-step-target" placeholder="tool name / skill name / topic / goal" style="width:260px">
+        <input id="wf-step-deps" placeholder="depends on (comma-separated ids)" style="width:200px">
+        <button class="small" onclick="wfAddStep()">Add step</button>
+      </p>
+      <p><button class="go" onclick="wfSave()">Save workflow</button>
+      <button class="go" onclick="wfRunEditor()">Save &amp; run</button></p>
+      <pre id="wf-out">No workflow run yet.</pre>
+    </div>
+  </section>
+
+  <section id="tab-monitor">
+    <div class="card"><h2>Agent monitoring</h2><div id="monitor"></div></div>
+    <div class="card"><h2>Schedules (cron)</h2><p class="muted">Schedules run while this server is alive (30 s tick). Add one with <code>dream schedule add &lt;name&gt; --cron "0 9 * * *" --goal "…"</code> or run one now from the CLI.</p><div id="schedules"></div></div>
+  </section>
+
+  <section id="tab-voice">
+    <div class="card"><h2>Voice</h2>
+      <p class="muted">Record in the browser (MediaRecorder) and send the audio to <code>POST /v1/voice/transcribe</code>. Transcription needs whisper.cpp installed on the server, or <code>OPENAI_API_KEY</code> set — otherwise the server answers honestly that no engine is available and nothing is transcribed.</p>
+      <p><button class="go" id="rec-btn" onclick="toggleRec()">● Record</button>
+      <button class="small" onclick="transcribeFile()">Transcribe a file instead</button>
+      <input type="file" id="voice-file" accept="audio/*" style="display:none" onchange="transcribeFileInput()"></p>
+      <pre id="voice-out">No recording yet.</pre>
+    </div>
+  </section>
+
+  <section id="tab-workspace">
+    <div class="card"><h2>Project workspace</h2><div id="workspace"></div></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let token = localStorage.getItem('dream_token') || '';
+$('token').value = token;
+function saveToken(){ token = $('token').value; localStorage.setItem('dream_token', token); alert('Token saved in this browser only.'); refreshAll(); }
+async function api(path, opts={}) {
+  const headers = {'Content-Type': 'application/json'};
+  if (token) headers['Authorization'] = 'Bearer ' + token;
+  const res = await fetch(path, {...opts, headers});
+  const text = await res.text();
+  let body; try { body = JSON.parse(text); } catch { body = {raw: text}; }
+  if (!res.ok) throw new Error((body && body.error) || ('HTTP ' + res.status));
+  return body;
+}
+function esc(s){ return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function showErr(el, e){ el.innerHTML = '<span class="err">Error: ' + esc(e.message) + '</span>'; }
+
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#tabs button').forEach(x => x.classList.remove('active'));
+  document.querySelectorAll('main section').forEach(x => x.classList.remove('active'));
+  b.classList.add('active'); $('tab-' + b.dataset.tab).classList.add('active');
+});
+
+async function loadHome(){
+  try {
+    const [health, status, tools, monitor] = await Promise.all([
+      api('/health'), api('/v1/status'), api('/v1/tools'), api('/v1/monitor')]);
+    $('hdr-status').innerHTML = '<span class="ok">● ' + esc(health.status) + '</span> v' + esc(health.version);
+    $('hdr-mode').textContent = 'mode: ' + status.mode;
+    $('home-stats').innerHTML =
+      '<div class="stat"><b>' + tools.count + '</b><span>tools</span></div>' +
+      '<div class="stat"><b>' + monitor.sessions_total + '</b><span>sessions</span></div>' +
+      '<div class="stat"><b>' + monitor.steps_executed + '</b><span>steps executed</span></div>' +
+      '<div class="stat"><b>' + monitor.steps_failed + '</b><span>steps failed</span></div>' +
+      '<div class="stat"><b>' + (monitor.evaluations.runs || 0) + '</b><span>evaluated runs</span></div>';
+    $('home-note').textContent = monitor.evaluations.runs === 0
+      ? 'No evaluation history yet — cost and success numbers will appear after runs are recorded.'
+      : 'Cost total (all evaluated runs): $' + monitor.evaluations.total_cost_usd.toFixed(4);
+    const kinds = Object.entries(monitor.event_counts).sort((a,b)=>b[1]-a[1]).slice(0,12);
+    $('home-activity').innerHTML = kinds.length
+      ? kinds.map(([k,v]) => '<span class="pill">' + esc(k) + ': ' + v + '</span>').join('')
+      : '<span class="muted">No events recorded yet.</span>';
+  } catch(e){ showErr($('home-stats'), e); }
+}
+async function loadSessions(){
+  try {
+    const list = await api('/v1/sessions?limit=20');
+    $('sessions-list').innerHTML = list.length ? '<table><tr><th>ID</th><th>Goal</th><th>Mode</th><th>Status</th><th>Created</th></tr>' +
+      list.map(s => '<tr><td>' + esc(s.id) + '</td><td>' + esc(s.goal) + '</td><td>' + esc(s.mode) + '</td><td>' + esc(JSON.stringify(s.status)) + '</td><td>' + new Date(s.created_unix*1000).toLocaleString() + '</td></tr>').join('') + '</table>'
+      : '<span class="muted">No sessions yet. Run a goal to create one.</span>';
+  } catch(e){ showErr($('sessions-list'), e); }
+}
+async function memorySearch(){
+  const q = $('mem-q').value.trim();
+  if (!q) { $('mem-results').innerHTML = ''; return; }
+  try {
+    const v = $('mem-vector').checked;
+    const res = await api(v ? '/v1/memory/vector?q=' + encodeURIComponent(q) : '/v1/memory/search?q=' + encodeURIComponent(q));
+    const hits = v ? res.hits : res;
+    $('mem-results').innerHTML = (v ? '<p class="muted">Vector mode: <b>' + esc(res.mode) + '</b> (tfidf = local TF-IDF vectors; ollama = local Ollama embeddings)</p>' : '') +
+      (hits.length ? hits.map(h => '<div class="card"><b>' + esc(h.title || h.key || h.text || '') + '</b><br>' + esc(h.snippet || h.content || h.value || h.text || '') + (h.score !== undefined ? ' <span class="muted">(score ' + Number(h.score).toFixed(3) + ')</span>' : '') + '</div>').join('')
+      : '<span class="muted">No matches.</span>');
+  } catch(e){ showErr($('mem-results'), e); }
+}
+async function loadGraph(){
+  try {
+    const g = await api('/v1/memory/graph');
+    const edges = g.edges || [];
+    const decisions = g.decisions || [];
+    $('decisions').innerHTML = decisions.length ? '<table><tr><th>Decision</th><th>Reason</th></tr>' +
+      decisions.map(d => '<tr><td>' + esc(d.decision) + '</td><td>' + esc(d.reason) + '</td></tr>').join('') + '</table>'
+      : '<span class="muted">No decisions recorded yet.</span>';
+    if (!edges.length) { $('graph').innerHTML = '<span class="muted">No graph edges yet. Decisions and facts create edges as the agent works.</span>'; return; }
+    const nodes = [...new Set(edges.flatMap(e => [e.subject, e.object]))];
+    const pos = {}; nodes.forEach((n,i)=>{ const a = 2*Math.PI*i/Math.max(nodes.length,1); pos[n]=[250+200*Math.cos(a), 150+120*Math.sin(a)]; });
+    let svg = '<svg width="520" height="320" viewBox="0 0 520 320">' +
+      edges.map(e => { const [x1,y1]=pos[e.subject], [x2,y2]=pos[e.object]; return '<line x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'"/><text x="'+((x1+x2)/2)+'" y="'+((y1+y2)/2)+'">'+esc(e.relation)+'</text>'; }).join('') +
+      nodes.map(n => { const [x,y]=pos[n]; return '<circle cx="'+x+'" cy="'+y+'" r="8"/><text x="'+(x+12)+'" y="'+(y+4)+'">'+esc(n)+'</text>'; }).join('') + '</svg>';
+    $('graph').innerHTML = svg + '<p class="muted">' + nodes.length + ' node(s), ' + edges.length + ' edge(s).</p>';
+  } catch(e){ showErr($('graph'), e); }
+}
+async function loadTools(){
+  try {
+    const t = await api('/v1/tools');
+    $('tools-list').innerHTML = '<p>' + t.count + ' tools.</p><table>' + t.tools.map(x => '<tr><td><b>' + esc(x.name) + '</b></td><td>' + esc(x.category) + '</td><td>' + esc(x.description) + '</td></tr>').join('') + '</table>';
+    $('mcp-status').innerHTML = '<span class="ok">MCP SSE endpoint live at /mcp/sse</span> — protocol 2026-03-19, full tool registry, permission-checked.';
+  } catch(e){ showErr($('tools-list'), e); }
+}
+async function loadSkills(){
+  try {
+    const list = await api('/v1/skills');
+    $('skills-list').innerHTML = list.length ? '<table><tr><th>Name</th><th>Version</th><th>Description</th><th></th></tr>' +
+      list.map(s => '<tr><td><b>' + esc(s.name) + '</b></td><td>' + esc(s.version) + '</td><td>' + esc(s.description || '') + '</td><td><button class="small" onclick="runSkill(\'' + esc(s.name) + '\')">Run</button> <button class="small" onclick="testSkill(\'' + esc(s.name) + '\')">Test</button></td></tr>').join('') + '</table>'
+      : '<span class="muted">No skills installed. Install one with <code>dream skill install &lt;file.lua&gt;</code>.</span>';
+  } catch(e){ showErr($('skills-list'), e); }
+}
+async function runSkill(name){ try { const r = await api('/v1/skills/run', {method:'POST', body: JSON.stringify({name})}); alert(JSON.stringify(r).slice(0, 500)); } catch(e){ alert('Error: ' + e.message); } }
+async function testSkill(name){ try { const r = await api('/v1/skills/test', {method:'POST', body: JSON.stringify({name})}); alert(JSON.stringify(r).slice(0, 500)); } catch(e){ alert('Error: ' + e.message); } }
+async function runGoal(){
+  $('run-out').textContent = 'Running… (the request returns when the run finishes)';
+  try { const r = await api('/v1/run', {method:'POST', body: JSON.stringify({goal: $('goal').value})}); $('run-out').textContent = JSON.stringify(r, null, 2); refreshAll(); }
+  catch(e){ $('run-out').textContent = 'Error: ' + e.message; }
+}
+async function planGoal(){
+  $('run-out').textContent = 'Planning…';
+  try { const r = await api('/v1/plan', {method:'POST', body: JSON.stringify({goal: $('goal').value})}); $('run-out').textContent = JSON.stringify(r, null, 2); }
+  catch(e){ $('run-out').textContent = 'Error: ' + e.message; }
+}
+let wfEditorSteps = [];
+function wfRenderSteps(){
+  $('wf-steps').innerHTML = wfEditorSteps.length ? '<table><tr><th>ID</th><th>Kind</th><th>Target</th><th>Depends on</th><th></th></tr>' +
+    wfEditorSteps.map((s,i) => '<tr><td>' + esc(s.id) + '</td><td>' + esc(s.kind) + '</td><td>' + esc(s.target) + '</td><td>' + esc((s.depends_on||[]).join(', ')) + '</td><td><button class="small" onclick="wfMove('+i+',-1)">↑</button> <button class="small" onclick="wfMove('+i+',1)">↓</button> <button class="small" onclick="wfRemove('+i+')">✕</button></td></tr>').join('') + '</table>'
+    : '<span class="muted">No steps yet.</span>';
+}
+function wfMove(i, d){ const j = i+d; if (j<0 || j>=wfEditorSteps.length) return; [wfEditorSteps[i], wfEditorSteps[j]] = [wfEditorSteps[j], wfEditorSteps[i]]; wfRenderSteps(); }
+function wfRemove(i){ wfEditorSteps.splice(i,1); wfRenderSteps(); }
+function wfAddStep(){
+  const id = $('wf-step-id').value.trim(), kind = $('wf-step-kind').value, target = $('wf-step-target').value.trim();
+  if (!id || !target) { alert('Step needs an id and a target.'); return; }
+  const deps = $('wf-step-deps').value.split(',').map(s=>s.trim()).filter(Boolean);
+  wfEditorSteps.push({id, kind, target, depends_on: deps});
+  $('wf-step-id').value=''; $('wf-step-target').value=''; $('wf-step-deps').value='';
+  wfRenderSteps();
+}
+function wfToJson(){
+  return {name: $('wf-name').value.trim() || 'my-workflow', description: 'Created in the dashboard workflow editor.',
+    steps: wfEditorSteps.map(s => {
+      const st = {id: s.id, kind: s.kind, depends_on: s.depends_on || []};
+      if (s.kind === 'tool') { st.tool = s.target; st.args = {}; }
+      if (s.kind === 'skill') st.name = s.target;
+      if (s.kind === 'research') st.topic = s.target;
+      if (s.kind === 'run' || s.kind === 'team') st.goal = s.target;
+      return st;
+    })};
+}
+async function wfSave(){
+  try { const r = await api('/v1/workflows/save', {method:'POST', body: JSON.stringify({workflow: wfToJson()})}); $('wf-out').textContent = 'Saved: ' + r.path; loadWorkflows(); }
+  catch(e){ $('wf-out').textContent = 'Error: ' + e.message; }
+}
+async function wfRunEditor(){
+  $('wf-out').textContent = 'Saving and running…';
+  try { await api('/v1/workflows/save', {method:'POST', body: JSON.stringify({workflow: wfToJson()})});
+    const r = await api('/v1/workflows/run', {method:'POST', body: JSON.stringify({path: 'workflows/' + wfToJson().name + '.json'})});
+    $('wf-out').textContent = JSON.stringify(r, null, 2); refreshAll(); }
+  catch(e){ $('wf-out').textContent = 'Error: ' + e.message; }
+}
+async function loadWorkflows(){
+  try {
+    const list = await api('/v1/workflows');
+    $('wf-list').innerHTML = list.length ? '<table><tr><th>Name</th><th>Path</th><th></th></tr>' +
+      list.map(w => '<tr><td><b>' + esc(w.name) + '</b></td><td>' + esc(w.path) + '</td><td><button class="small" onclick="wfRun(\'' + esc(w.path) + '\')">Run</button> <button class="small" onclick="wfValidate(\'' + esc(w.path) + '\')">Validate</button></td></tr>').join('') + '</table>'
+      : '<span class="muted">No workflows found.</span>';
+  } catch(e){ showErr($('wf-list'), e); }
+}
+async function wfRun(path){ $('wf-out').textContent = 'Running ' + path + '…'; try { const r = await api('/v1/workflows/run', {method:'POST', body: JSON.stringify({path})}); $('wf-out').textContent = JSON.stringify(r, null, 2); refreshAll(); } catch(e){ $('wf-out').textContent = 'Error: ' + e.message; } }
+async function wfValidate(path){ try { const r = await api('/v1/workflows/validate', {method:'POST', body: JSON.stringify({path})}); alert(r.valid ? 'Valid.' : 'Invalid: ' + r.problems.join('; ')); } catch(e){ alert('Error: ' + e.message); } }
+async function loadMonitor(){
+  try {
+    const m = await api('/v1/monitor');
+    $('monitor').innerHTML =
+      '<p>Sessions: <b>' + m.sessions_total + '</b> — ' + Object.entries(m.sessions_by_status).map(([k,v])=>esc(k)+': '+v).join(', ') + '</p>' +
+      '<p>Last run: ' + (m.last_run ? esc(m.last_run.session_id) + ' [' + esc(m.last_run.status) + '] — ' + esc(m.last_run.goal) : 'none yet') + '</p>' +
+      '<p>Steps executed: <b>' + m.steps_executed + '</b> (failed: ' + m.steps_failed + ')</p>' +
+      (m.evaluations.runs === 0 ? '<p class="muted">Evaluations: no data yet.</p>'
+        : '<p>Evaluations: ' + m.evaluations.runs + ' run(s), ' + Math.round(m.evaluations.success_rate*100) + '% success, total cost $' + m.evaluations.total_cost_usd.toFixed(4) + '</p>' +
+          m.evaluations.by_provider.map(p => '<p>Provider ' + esc(p.provider) + ': ' + p.runs + ' run(s), $' + p.total_cost_usd.toFixed(4) + '</p>').join('')) +
+      (Object.keys(m.tool_usage).length ? '<p>Tool usage (from workflow runs): ' + Object.entries(m.tool_usage).map(([k,v])=>esc(k)+': '+v).join(', ') + '</p>' : '<p class="muted">Tool usage: no workflow runs recorded yet.</p>');
+  } catch(e){ showErr($('monitor'), e); }
+  try {
+    const list = await api('/v1/schedules');
+    $('schedules').innerHTML = list.length ? '<table><tr><th>Name</th><th>Cron</th><th>Target</th><th>Next run</th><th>Last</th><th>Runs</th></tr>' +
+      list.map(s => '<tr><td><b>' + esc(s.name) + '</b></td><td>' + esc(s.cron) + '</td><td>' + esc(s.kind) + ': ' + esc(s.target) + '</td><td>' + (s.next_run_unix ? new Date(s.next_run_unix*1000).toLocaleString() : 'never') + '</td><td>' + esc(s.last_status || 'never run') + '</td><td>' + s.run_count + '</td></tr>').join('') + '</table>'
+      : '<span class="muted">No schedules yet.</span>';
+  } catch(e){ showErr($('schedules'), e); }
+}
+let mediaRecorder = null, recChunks = [];
+async function toggleRec(){
+  if (mediaRecorder && mediaRecorder.state === 'recording') {
+    mediaRecorder.stop();
+    $('rec-btn').textContent = '● Record';
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    recChunks = [];
+    mediaRecorder = new MediaRecorder(stream);
+    mediaRecorder.ondataavailable = e => { if (e.data.size) recChunks.push(e.data); };
+    mediaRecorder.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      const blob = new Blob(recChunks, {type: mediaRecorder.mimeType || 'audio/webm'});
+      await sendAudioForTranscription(blob);
+    };
+    mediaRecorder.start();
+    $('rec-btn').textContent = '■ Stop & transcribe';
+    $('voice-out').textContent = 'Recording… speak, then press Stop.';
+  } catch(e){ $('voice-out').textContent = 'Microphone error: ' + e.message + ' — use "Transcribe a file instead".'; }
+}
+function transcribeFile(){ $('voice-file').click(); }
+async function transcribeFileInput(){
+  const f = $('voice-file').files[0];
+  if (f) await sendAudioForTranscription(f);
+}
+async function sendAudioForTranscription(blob){
+  $('voice-out').textContent = 'Transcribing…';
+  try {
+    const buf = await blob.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+    const b64 = btoa(bin);
+    const fmt = (blob.type.split('/')[1] || 'webm').split(';')[0];
+    const r = await api('/v1/voice/transcribe', {method: 'POST', body: JSON.stringify({audio_b64: b64, format: fmt})});
+    $('voice-out').textContent = 'Engine: ' + r.engine + '\n\n' + r.text;
+  } catch(e){ $('voice-out').textContent = 'Error: ' + e.message; }
+}
+async function loadWorkspace(){
+  try {
+    const w = await api('/v1/workspace');
+    $('workspace').innerHTML =
+      '<p>Workspace root: <code>' + esc(w.workspace_root) + '</code></p>' +
+      (w.config ? '<p>Project config (<code>dream-agent.yaml</code>):</p><pre>' + esc(w.config) + '</pre>' : '<p class="muted">No dream-agent.yaml in this workspace. Run <code>dream workspace init &lt;path&gt;</code> to create one.</p>') +
+      '<h3>Files</h3>' + (w.files.length ? '<table>' + w.files.map(f => '<tr><td>' + esc(f.name) + '</td><td>' + esc(f.kind) + '</td><td>' + (f.size ?? '') + '</td></tr>').join('') + '</table>' : '<span class="muted">Workspace is empty.</span>') +
+      '<h3>Recent sessions for this project</h3><div id="ws-sessions"></div>';
+    const list = await api('/v1/sessions?limit=5');
+    $('ws-sessions').innerHTML = list.length ? list.map(s => '<div>' + esc(s.id) + ' — ' + esc(s.goal) + '</div>').join('') : '<span class="muted">No sessions yet.</span>';
+  } catch(e){ showErr($('workspace'), e); }
+}
+function refreshAll(){ loadHome(); loadSessions(); loadGraph(); loadTools(); loadSkills(); loadWorkflows(); loadMonitor(); loadWorkspace(); }
+wfRenderSteps();
+refreshAll();
+setInterval(() => { loadHome(); loadSessions(); loadMonitor(); }, 10000);
+</script>
+</body>
+</html>

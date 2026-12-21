@@ -1,0 +1,23 @@
+[package]
+name = "dream-benchmarks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+tokio = { workspace = true }
+dream-runtime = { path = "../runtime" }
+dream-providers = { path = "../../providers" }
+dream-permissions = { path = "../permissions" }
+dream-tools = { path = "../../tools" }
+dream-memory = { path = "../../memory" }
+dream-workflows = { path = "../workflows" }
+dream-lua = { path = "../../runtimes/lua" }
+dream-creative = { path = "../creative" }
+dream-analysis = { path = "../analysis" }
+dream-orchestrator = { path = "../orchestrator" }
+dream-reasoning = { path = "../reasoning" }
+dream-agents = { path = "../../agents" }
