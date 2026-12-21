@@ -17,7 +17,7 @@ use anyhow::Result;
 use std::sync::Arc;
 
 fn is_local_host(url: &str) -> bool {
-    let host = url
+    let authority = url
         .split("://")
         .nth(1)
         .unwrap_or(url)
@@ -27,8 +27,53 @@ fn is_local_host(url: &str) -> bool {
         .split('@')
         .next_back()
         .unwrap_or("");
-    let host = host.split(':').next().unwrap_or(host);
-    host == "localhost" || host.starts_with("127.") || host == "[::1]" || host == "::1"
+    // Bracketed IPv6 (`[::1]:8080`) must not be split on ':'.
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    };
+    host == "localhost"
+        || host == "::1"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false)
+}
+
+/// Only http/https URLs may reach either transport. Without this, a
+/// `file://` URL (or one starting with `-`, parsed as a curl option)
+/// fell through to the curl fallback and read local files.
+pub fn validate_http_url(url: &str) -> Result<()> {
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+        .ok_or_else(|| anyhow::anyhow!("only http:// and https:// URLs are allowed: {url}"))?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(anyhow::anyhow!("malformed URL: {url}"));
+    }
+    Ok(())
+}
+
+const MAX_BODY_BYTES: u64 = 16 * 1024 * 1024;
+
+fn read_body_capped(resp: ureq::Response, url: &str) -> Result<String> {
+    use std::io::Read as _;
+    let mut buf = Vec::new();
+    resp.into_reader()
+        .take(MAX_BODY_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| anyhow::anyhow!("reading {} failed: {}", url, e))?;
+    if buf.len() as u64 > MAX_BODY_BYTES {
+        return Err(anyhow::anyhow!(
+            "response from {} exceeds the {} MiB limit",
+            url,
+            MAX_BODY_BYTES / 1024 / 1024
+        ));
+    }
+    String::from_utf8(buf)
+        .map_err(|e| anyhow::anyhow!("response from {} was not UTF-8: {}", url, e))
 }
 
 fn tls_config() -> Arc<rustls::ClientConfig> {
@@ -66,7 +111,9 @@ fn tls_config() -> Arc<rustls::ClientConfig> {
 /// every fetch behind a TLS-terminating proxy, and the noise drowns
 /// the run report. Set `DREAM_HTTP_VERBOSE=1` to see them.
 fn verbose() -> bool {
-    std::env::var("DREAM_HTTP_VERBOSE").map(|v| v == "1").unwrap_or(false)
+    std::env::var("DREAM_HTTP_VERBOSE")
+        .map(|v| v == "1")
+        .unwrap_or(false)
 }
 
 fn log_verbose(msg: &str) {
@@ -127,6 +174,7 @@ fn agent_builder_for(url: &str, timeout_secs: u64, max_redirects: u32) -> ureq::
 /// neither transport works, the error is reported honestly and no
 /// content is invented.
 pub fn get_string(url: &str, user_agent: &str) -> Result<String> {
+    validate_http_url(url)?;
     match native_get(url, user_agent) {
         Ok(body) => Ok(body),
         Err(native_err) => {
@@ -145,6 +193,7 @@ pub fn get_string(url: &str, user_agent: &str) -> Result<String> {
 /// passed as (name, value) pairs; the Authorization value is
 /// never logged.
 pub fn post_json(url: &str, body: &serde_json::Value, headers: &[(&str, &str)]) -> Result<String> {
+    validate_http_url(url)?;
     let text = body.to_string();
     match native_post_json(url, &text, headers) {
         Ok(body) => Ok(body),
@@ -168,8 +217,7 @@ fn native_post_json(url: &str, body: &str, headers: &[(&str, &str)]) -> Result<S
     let resp = req
         .send_string(body)
         .map_err(|e| anyhow::anyhow!("POST {} failed: {}", url, e))?;
-    resp.into_string()
-        .map_err(|e| anyhow::anyhow!("reading {} failed: {}", url, e))
+    read_body_capped(resp, url)
 }
 
 fn curl_post_json(url: &str, body: &str, headers: &[(&str, &str)]) -> Result<String> {
@@ -178,16 +226,21 @@ fn curl_post_json(url: &str, body: &str, headers: &[(&str, &str)]) -> Result<Str
     cmd.args([
         "-sS",
         "--fail",
+        "--proto",
+        "=http,https",
+        "--proto-redir",
+        "=http,https",
+        "--max-filesize",
+        "16777216",
         "-X",
         "POST",
-        url,
         "-H",
         "Content-Type: application/json",
     ]);
     for (name, value) in headers {
         cmd.args(["-H", &format!("{}: {}", name, value)]);
     }
-    cmd.args(["--max-time", "60", "--data-binary", "@-"]);
+    cmd.args(["--max-time", "60", "--data-binary", "@-", "--", url]);
     cmd.stdin(std::process::Stdio::piped());
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
@@ -222,6 +275,7 @@ pub fn get_string_with_headers(
     user_agent: &str,
     headers: &[(&str, &str)],
 ) -> Result<String> {
+    validate_http_url(url)?;
     match native_get_with_headers(url, user_agent, headers) {
         Ok(body) => Ok(body),
         Err(native_err) => {
@@ -246,8 +300,7 @@ fn native_get_with_headers(
     let resp = req
         .call()
         .map_err(|e| anyhow::anyhow!("GET {} failed: {}", url, e))?;
-    resp.into_string()
-        .map_err(|e| anyhow::anyhow!("reading {} failed: {}", url, e))
+    read_body_capped(resp, url)
 }
 
 fn curl_get_with_headers(
@@ -261,15 +314,21 @@ fn curl_get_with_headers(
         "-sS",
         "--fail",
         "-L",
+        "--proto",
+        "=http,https",
+        "--proto-redir",
+        "=http,https",
+        "--max-filesize",
+        "16777216",
         "--max-time",
         &timeout_secs.to_string(),
         "-A",
         user_agent,
-        url,
     ]);
     for (name, value) in headers {
         cmd.args(["-H", &format!("{}: {}", name, value)]);
     }
+    cmd.args(["--", url]);
     let output = cmd.output().map_err(|e| {
         anyhow::anyhow!(
             "curl fallback unavailable ({}); native fetch already failed",
@@ -294,8 +353,7 @@ fn native_get(url: &str, user_agent: &str) -> Result<String> {
         .set("User-Agent", user_agent)
         .call()
         .map_err(|e| anyhow::anyhow!("GET {} failed: {}", url, e))?;
-    resp.into_string()
-        .map_err(|e| anyhow::anyhow!("reading {} failed: {}", url, e))
+    read_body_capped(resp, url)
 }
 
 /// Fetch via the system curl binary. curl reads `HTTPS_PROXY` and
@@ -307,10 +365,17 @@ fn curl_get(url: &str, user_agent: &str, timeout_secs: u64) -> Result<String> {
             "-sS",
             "--fail",
             "-L",
+            "--proto",
+            "=http,https",
+            "--proto-redir",
+            "=http,https",
+            "--max-filesize",
+            "16777216",
             "--max-time",
             &timeout_secs.to_string(),
             "-A",
             user_agent,
+            "--",
             url,
         ])
         .output()

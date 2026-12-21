@@ -96,6 +96,29 @@ impl RemoteRegistry {
                 remote.url
             ));
         }
+        // A token over plaintext http to a non-loopback host is a
+        // credential leak on the wire.
+        if remote
+            .token
+            .as_deref()
+            .map(|t| !t.is_empty())
+            .unwrap_or(false)
+            && remote.url.starts_with("http://")
+        {
+            let host = remote
+                .url
+                .split("://")
+                .nth(1)
+                .unwrap_or("")
+                .split(['/', ':', '?'])
+                .next()
+                .unwrap_or("");
+            if !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+                return Err(anyhow!(
+                    "refusing to store a token for plaintext http remote '{host}' (use https, or loopback)"
+                ));
+            }
+        }
         if self.remotes.iter().any(|r| r.name == remote.name) {
             return Err(anyhow!("a remote named '{}' already exists", remote.name));
         }
@@ -137,20 +160,15 @@ impl<'a> RemoteClient<'a> {
     /// Liveness check against the remote's `/health`.
     pub fn health(&self) -> Result<serde_json::Value> {
         let url = format!("{}/health", self.remote.base());
-        let auth = self.auth_header();
-        let headers: Vec<(&str, &str)> = match &auth {
-            Some(a) => vec![("Authorization", a.as_str())],
-            None => Vec::new(),
-        };
-        let text = dream_http::get_string_with_headers(&url, "dream-agent-remote/1.0.0", &headers)
-            .map_err(|e| {
-                anyhow!(
-                    "remote '{}' unreachable at {}: {}",
-                    self.remote.name,
-                    url,
-                    e
-                )
-            })?;
+        // /health needs no auth: never send the token there.
+        let text = dream_http::get_string(&url, "dream-agent-remote/1.0.1").map_err(|e| {
+            anyhow!(
+                "remote '{}' unreachable at {}: {}",
+                self.remote.name,
+                url,
+                e
+            )
+        })?;
         serde_json::from_str(&text).map_err(|e| {
             anyhow!(
                 "remote '{}' returned unparseable health JSON: {}",

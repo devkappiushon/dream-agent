@@ -410,9 +410,54 @@ pub fn parse_forms(html: &str) -> Vec<Form> {
     forms
 }
 
+/// Validate a URL the browser may navigate to: http/https only
+/// (never `file://`, `javascript:`, or a leading-dash string that
+/// Chromium would parse as a switch), and never a cloud-metadata /
+/// link-local endpoint. Localhost stays allowed — testing a local
+/// dev server is this tool's job — but metadata services are not a
+/// dev server.
+pub fn validate_browser_url(url: &str) -> Result<()> {
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+        .ok_or_else(|| anyhow!("browser only opens http:// and https:// URLs, refusing: {url}"))?;
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(anyhow!("malformed URL: {url}"));
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let hostport = authority.split('@').next_back().unwrap_or("");
+    let host = if let Some(r) = hostport.strip_prefix('[') {
+        r.split(']').next().unwrap_or("")
+    } else {
+        hostport.split(':').next().unwrap_or(hostport)
+    }
+    .to_ascii_lowercase();
+    if host.is_empty() {
+        return Err(anyhow!("URL has no host: {url}"));
+    }
+    let metadata = host == "metadata.google.internal"
+        || host == "169.254.169.254"
+        || host == "100.100.100.200"
+        || host == "fd00:ec2::254"
+        || host.starts_with("169.254.")
+        || host.starts_with("fe80:");
+    if metadata {
+        return Err(anyhow!(
+            "refusing to open link-local/metadata address: {host}"
+        ));
+    }
+    Ok(())
+}
+
 /// Resolve a relative link against a base URL (minimal, no URL crate).
 pub fn resolve_url(base: &str, rel: &str) -> String {
-    if rel.starts_with("http://") || rel.starts_with("https://") || rel.starts_with("file://") {
+    if let Some(rest) = rel.strip_prefix("//") {
+        let scheme = base.split("://").next().unwrap_or("https");
+        return format!("{scheme}://{rest}");
+    }
+    if rel.contains("://") || rel.starts_with("javascript:") || rel.starts_with("data:") {
+        // Absolute/other-scheme: returned as-is; validate_browser_url
+        // refuses anything that is not http/https at navigation time.
         return rel.to_string();
     }
     if rel.starts_with('/') {
@@ -487,6 +532,9 @@ pub struct BrowserSession {
     pub current: usize,
     pub downloads_dir: PathBuf,
     pub history: Vec<ActionRecord>,
+    /// Workspace root local files are confined to (set when a local
+    /// page is opened through the confined path).
+    pub local_root: Option<PathBuf>,
 }
 
 impl BrowserSession {
@@ -496,6 +544,7 @@ impl BrowserSession {
             current: 0,
             downloads_dir,
             history: Vec::new(),
+            local_root: None,
         }
     }
 
@@ -508,6 +557,12 @@ impl BrowserSession {
     }
 
     fn record(&mut self, action: &str, target: &str, success: bool, detail: &str) {
+        // Never persist query strings: they routinely carry tokens.
+        let target = if target.contains("://") {
+            target.split(['?', '#']).next().unwrap_or(target)
+        } else {
+            target
+        };
         self.history.push(ActionRecord {
             ts_unix: now_unix(),
             action: action.to_string(),
@@ -521,17 +576,14 @@ impl BrowserSession {
         self.tabs.get(self.current)
     }
 
-    /// Fetch a URL's HTML with the given driver. `file://` URLs are
-    /// read from disk; anything else goes through `dream-http`.
+    /// Fetch a URL's HTML with the given driver. http/https only —
+    /// local files go through `verify_local_page`, which confines
+    /// them to the workspace first.
     pub fn fetch(url: &str, driver: DriverKind) -> Result<(String, DriverKind)> {
-        if let Some(path) = url.strip_prefix("file://") {
-            let text = std::fs::read_to_string(path)
-                .with_context(|| format!("reading local file {}", path))?;
-            return Ok((text, DriverKind::HttpDom));
-        }
+        validate_browser_url(url)?;
         match driver {
             DriverKind::HttpDom => {
-                let body = dream_http::get_string(url, "dream-agent/1.0.0 (browser)")
+                let body = dream_http::get_string(url, "dream-agent/1.0.1 (browser)")
                     .with_context(|| format!("fetching {}", url))?;
                 Ok((body, DriverKind::HttpDom))
             }
@@ -646,7 +698,23 @@ impl BrowserSession {
             let href = a.attr("href").unwrap().to_string();
             let target = resolve_url(&url, &href);
             self.record("click", selector, true, &format!("link -> {}", target));
-            self.open(&target)?;
+            if let Some(path) = target.strip_prefix("file://") {
+                // Local-page navigation stays inside the confined root.
+                let root = self.local_root.clone().ok_or_else(|| {
+                    anyhow!("refusing to follow a file:// link without a confined workspace root")
+                })?;
+                let canon = Path::new(path)
+                    .canonicalize()
+                    .with_context(|| format!("link target {path} does not exist"))?;
+                if !canon.starts_with(&root) {
+                    return Err(anyhow!(
+                        "refusing to follow link outside the workspace: {target}"
+                    ));
+                }
+                self.open_local_file(&canon, &root)?;
+            } else {
+                self.open(&target)?;
+            }
             return Ok(format!("clicked link -> {}", target));
         }
         // Submit button: find a form whose submit element matches.
@@ -724,6 +792,12 @@ impl BrowserSession {
                 &form.action
             },
         );
+        validate_browser_url(&target)?;
+        if form.method != "post" && form.fields.iter().any(|f| f.input_type == "password") {
+            return Err(anyhow!(
+                "refusing to submit a password field via GET (it would leak into the URL/history)"
+            ));
+        }
         let mut pairs: Vec<(String, String)> = Vec::new();
         for f in &form.fields {
             if f.input_type == "submit" {
@@ -760,10 +834,12 @@ impl BrowserSession {
             } else {
                 format!("{}?{}", target, query)
             };
-            dream_http::get_string(&get_url, "dream-agent/1.0.0 (browser)")
-                .with_context(|| format!("form GET to {}", get_url))?
+            dream_http::get_string(&get_url, "dream-agent/1.0.1 (browser)")
+                .with_context(|| format!("form GET to {}", target))?
         };
         let title = parse_title(&body);
+        // Typed values (incl. passwords) do not outlive submission.
+        self.tabs[self.current].filled.clear();
         let tab = Tab {
             id: format!("tab-{}", self.tabs.len() + 1),
             url: target.clone(),
@@ -788,6 +864,44 @@ impl BrowserSession {
         user_env: &str,
         pass_env: &str,
     ) -> Result<String> {
+        // The env-var names are caller-controlled: without an
+        // allowlist, `pass_env=OPENAI_API_KEY` + an attacker login
+        // form exfiltrates the provider key. Only login-shaped names
+        // are accepted, and passwords only go to https or localhost.
+        let name_ok = |n: &str| {
+            !n.is_empty()
+                && n.chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        };
+        let user_up = user_env.to_ascii_uppercase();
+        let pass_up = pass_env.to_ascii_uppercase();
+        if !name_ok(user_env)
+            || !name_ok(pass_env)
+            || !(user_up.contains("USER") || user_up.contains("LOGIN") || user_up.contains("EMAIL"))
+            || !pass_up.contains("PASS")
+            || ["API_KEY", "TOKEN", "SECRET", "PRIVATE"]
+                .iter()
+                .any(|s| pass_up.contains(s) || user_up.contains(s))
+        {
+            return Err(anyhow!(
+                "login: env var names must be login-shaped (e.g. SITE_USERNAME / SITE_PASSWORD); refusing {} / {}",
+                user_env,
+                pass_env
+            ));
+        }
+        validate_browser_url(url)?;
+        let host = url
+            .split("://")
+            .nth(1)
+            .unwrap_or("")
+            .split(['/', ':', '?'])
+            .next()
+            .unwrap_or("");
+        if url.starts_with("http://") && !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+            return Err(anyhow!(
+                "login: refusing to send a password over plain http to {host} (https or localhost only)"
+            ));
+        }
         let username = std::env::var(user_env)
             .map_err(|_| anyhow!("login: environment variable {} is not set", user_env))?;
         let password = std::env::var(pass_env)
@@ -878,11 +992,78 @@ impl BrowserSession {
         Ok(out.to_path_buf())
     }
 
+    /// Open a workspace-confined local file. The caller must have
+    /// canonicalised `path` and verified it is under `root`; link
+    /// navigation from the page stays under the same root.
+    pub fn open_local_file(&mut self, path: &Path, root: &Path) -> Result<&Tab> {
+        let url = format!("file://{}", path.display());
+        let (html, driver) = match detect_chromium() {
+            Some(bin) => {
+                let out = StdCommand::new(&bin)
+                    .args([
+                        "--headless=new",
+                        "--disable-gpu",
+                        "--no-sandbox",
+                        "--virtual-time-budget=8000",
+                        "--dump-dom",
+                        &url,
+                    ])
+                    .output()
+                    .with_context(|| "running headless chromium")?;
+                if out.status.success() {
+                    (
+                        String::from_utf8_lossy(&out.stdout).to_string(),
+                        DriverKind::Chromium,
+                    )
+                } else {
+                    (
+                        std::fs::read_to_string(path)
+                            .with_context(|| format!("reading local file {}", path.display()))?,
+                        DriverKind::HttpDom,
+                    )
+                }
+            }
+            None => (
+                std::fs::read_to_string(path)
+                    .with_context(|| format!("reading local file {}", path.display()))?,
+                DriverKind::HttpDom,
+            ),
+        };
+        let title = parse_title(&html);
+        self.local_root = Some(root.to_path_buf());
+        self.tabs.push(Tab {
+            id: format!("tab-{}", self.tabs.len() + 1),
+            url: url.clone(),
+            title,
+            driver,
+            filled: HashMap::new(),
+            html,
+        });
+        self.current = self.tabs.len() - 1;
+        self.record("open", &url, true, "local file (workspace-confined)");
+        Ok(&self.tabs[self.current])
+    }
+
+    pub fn test_local_file(
+        &mut self,
+        path: &Path,
+        root: &Path,
+        expects: &[String],
+    ) -> Result<WebsiteTest> {
+        self.open_local_file(path, root)?;
+        let url = format!("file://{}", path.display());
+        self.test_current(&url, expects)
+    }
+
     /// Website test: navigate, check the page loads, has a title,
     /// and contains each expected element. Returns a report; never
     /// invents a pass.
     pub fn test_url(&mut self, url: &str, expects: &[String]) -> Result<WebsiteTest> {
         self.open(url)?;
+        self.test_current(url, expects)
+    }
+
+    fn test_current(&mut self, url: &str, expects: &[String]) -> Result<WebsiteTest> {
         let (title, driver, html) = {
             let tab = self.current_tab().expect("tab just opened");
             (tab.title.clone(), tab.driver, tab.html.clone())
@@ -1144,11 +1325,22 @@ pub fn verify_local_page(
     if !normalized.exists() {
         return Err(anyhow!("verify-page: no such file: {}", file));
     }
+    // Canonical confinement: a symlink inside the workspace pointing
+    // outside must not be verified/screenshot as a workspace page.
+    let canonical = normalized
+        .canonicalize()
+        .with_context(|| format!("verify-page: cannot resolve {}", file))?;
+    if !canonical.starts_with(&root) {
+        return Err(anyhow!(
+            "verify-page: path escapes the workspace via a symlink: {}",
+            file
+        ));
+    }
+    let normalized = canonical;
     let url = format!("file://{}", normalized.display());
     let mut session = BrowserSession::new(shots_dir.to_path_buf());
-    // First attempt with the preferred driver; retry once with the
-    // other driver if the page fails to verify.
-    let mut test = session.test_url(&url, expects)?;
+    session.open_local_file(&normalized, &root)?;
+    let mut test = session.test_current(&url, expects)?;
     if !test.passed {
         let other = match session.current_tab().map(|t| t.driver) {
             Some(DriverKind::Chromium) => DriverKind::HttpDom,
@@ -1156,7 +1348,7 @@ pub fn verify_local_page(
         };
         if other == DriverKind::Chromium && detect_chromium().is_none() {
             // No second driver to try.
-        } else if let Ok((html, _)) = BrowserSession::fetch(&url, other) {
+        } else if let Ok(html) = std::fs::read_to_string(&normalized) {
             let title = parse_title(&html);
             let mut checks: Vec<(String, bool)> = vec![
                 ("page loads".to_string(), true),

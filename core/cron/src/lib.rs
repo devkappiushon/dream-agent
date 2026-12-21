@@ -98,13 +98,10 @@ fn parse_field(field: &str, min: u32, max: u32, names: &[(&str, u32)]) -> Result
                 range
             ));
         }
-        let mut v = lo;
-        while v <= hi {
-            out.insert(v);
-            v += step;
-            if v > max && step > 0 {
-                break;
-            }
+        let mut v = lo as u64;
+        while v <= hi as u64 {
+            out.insert(v as u32);
+            v += step as u64;
         }
     }
     Ok(out)
@@ -177,7 +174,8 @@ impl CronExpr {
     pub fn next_after(&self, after: u64) -> Option<u64> {
         // Align to the next minute boundary.
         let mut t = (after / 60 + 1) * 60;
-        let limit = after + 366 * 24 * 3600;
+        // 5 years: a Feb-29 schedule can be ~4 years out.
+        let limit = after + 5 * 366 * 24 * 3600;
         let mut offset = local_offset_secs(t);
         let mut offset_day = t / 86400;
         while t <= limit {

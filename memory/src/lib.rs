@@ -458,6 +458,8 @@ impl MemoryStore {
             "projects",
             "project_tasks",
             "summaries",
+            "vectors",
+            "vector_meta",
         ];
         for table in tables {
             let mut stmt = self.conn.prepare(&format!("SELECT * FROM {}", table))?;
@@ -484,6 +486,7 @@ impl MemoryStore {
              DELETE FROM workflows; DELETE FROM facts; DELETE FROM graph_edges;
              DELETE FROM evaluations; DELETE FROM projects; DELETE FROM project_tasks;
              DELETE FROM summaries;
+             DELETE FROM vectors; DELETE FROM vector_meta;
              DELETE FROM memory_fts;",
         )?;
         Ok(())

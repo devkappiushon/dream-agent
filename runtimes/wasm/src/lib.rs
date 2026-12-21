@@ -28,10 +28,38 @@
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use wasmtime::{Caller, Config, Engine, Linker, Module, Store};
+use wasmtime::{Caller, Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
 
 /// Default fuel budget for one plugin call.
 pub const DEFAULT_FUEL: u64 = 1_000_000;
+/// Linear-memory cap per plugin instance (fuel alone does not bound
+/// a module that declares/grows huge memory).
+pub const MAX_PLUGIN_MEMORY_BYTES: usize = 64 * 1024 * 1024;
+/// Total captured `env.log` output per call.
+pub const MAX_PLUGIN_LOG_BYTES: usize = 256 * 1024;
+/// Plugin file size cap at load.
+pub const MAX_PLUGIN_FILE_BYTES: u64 = 32 * 1024 * 1024;
+
+struct PluginState {
+    log: Vec<String>,
+    log_bytes: usize,
+    limits: StoreLimits,
+}
+
+impl PluginState {
+    fn new() -> Self {
+        Self {
+            log: Vec::new(),
+            log_bytes: 0,
+            limits: StoreLimitsBuilder::new()
+                .memory_size(MAX_PLUGIN_MEMORY_BYTES)
+                .instances(16)
+                .tables(16)
+                .memories(4)
+                .build(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WasmPlugin {
@@ -111,7 +139,7 @@ impl LoadedPlugin {
                     .map_err(|e| anyhow!("{}", e))?
             }
         };
-        self.log = store.data().clone();
+        self.log = store.data().log.clone();
         Ok(result)
     }
 
@@ -131,47 +159,66 @@ impl LoadedPlugin {
         let memory = instance
             .get_memory(&mut store, "memory")
             .ok_or_else(|| anyhow!("plugin exports no linear memory 'memory'"))?;
+        if ptr < 0 || len < 0 {
+            return Err(anyhow!("plugin returned a negative string ptr/len"));
+        }
         let data = memory.data(&store);
         let (ptr, len) = (ptr as usize, len as usize);
-        if ptr.checked_add(len).is_none_or(|end| end > data.len()) {
+        let end = ptr.checked_add(len).filter(|end| *end <= data.len());
+        let Some(end) = end else {
             return Err(anyhow!(
                 "plugin string range {}..{} is outside its linear memory ({} bytes)",
                 ptr,
-                ptr + len,
+                ptr.saturating_add(len),
                 data.len()
             ));
-        }
-        let text = String::from_utf8_lossy(&data[ptr..ptr + len]).to_string();
-        self.log = store.data().clone();
+        };
+        let text = String::from_utf8_lossy(&data[ptr..end]).to_string();
+        self.log = store.data().log.clone();
         Ok(text)
     }
 
-    fn new_store(&self) -> Store<Vec<String>> {
-        let mut store = Store::new(&self.engine, Vec::new());
+    fn new_store(&self) -> Store<PluginState> {
+        let mut store = Store::new(&self.engine, PluginState::new());
         store.set_fuel(DEFAULT_FUEL).expect("fuel is enabled");
+        store.limiter(|state| &mut state.limits);
         store
     }
 
-    fn instantiate(&self, store: &mut Store<Vec<String>>) -> Result<wasmtime::Instance> {
+    fn instantiate(&self, store: &mut Store<PluginState>) -> Result<wasmtime::Instance> {
         let mut linker = Linker::new(&self.engine);
         linker
             .func_wrap(
                 "env",
                 "log",
-                |mut caller: Caller<'_, Vec<String>>, ptr: i32, len: i32| {
+                |mut caller: Caller<'_, PluginState>, ptr: i32, len: i32| {
                     let Some(memory) = caller.get_export("memory") else {
                         return Ok(());
                     };
                     let Some(memory) = memory.into_memory() else {
                         return Ok(());
                     };
-                    let data = memory.data(&caller);
-                    let (ptr, len) = (ptr as usize, len as usize);
-                    if ptr.checked_add(len).is_none_or(|end| end > data.len()) {
+                    if ptr < 0 || len < 0 {
                         return Ok(());
                     }
-                    let text = String::from_utf8_lossy(&data[ptr..ptr + len]).to_string();
-                    caller.data_mut().push(text);
+                    let data = memory.data(&caller);
+                    let (ptr, len) = (ptr as usize, len as usize);
+                    let Some(end) = ptr.checked_add(len) else {
+                        return Ok(());
+                    };
+                    if end > data.len() {
+                        return Ok(());
+                    }
+                    // Cap total log bytes: repeated logging of a
+                    // large buffer must not grow host memory without
+                    // bound inside the fuel budget.
+                    if caller.data().log_bytes + len > MAX_PLUGIN_LOG_BYTES {
+                        return Ok(());
+                    }
+                    let text = String::from_utf8_lossy(&data[ptr..end]).to_string();
+                    let state = caller.data_mut();
+                    state.log_bytes += text.len();
+                    state.log.push(text);
                     Ok(())
                 },
             )
@@ -189,6 +236,15 @@ impl WasmHost {
     /// Load and validate a WASM plugin from a file. Rejects modules
     /// importing anything other than `env.log`.
     pub fn load_file(path: &Path) -> Result<LoadedPlugin> {
+        let meta = std::fs::metadata(path)
+            .map_err(|e| anyhow!("cannot read WASM plugin {}: {}", path.display(), e))?;
+        if !meta.is_file() || meta.len() > MAX_PLUGIN_FILE_BYTES {
+            return Err(anyhow!(
+                "WASM plugin {} is not a regular file within the {} MiB limit",
+                path.display(),
+                MAX_PLUGIN_FILE_BYTES / 1024 / 1024
+            ));
+        }
         let bytes = std::fs::read(path)
             .map_err(|e| anyhow!("cannot read WASM plugin {}: {}", path.display(), e))?;
         let name = path
@@ -200,6 +256,9 @@ impl WasmHost {
 
     /// Load and validate a WASM plugin from bytes.
     pub fn load_bytes(name: &str, bytes: &[u8]) -> Result<LoadedPlugin> {
+        if bytes.len() as u64 > MAX_PLUGIN_FILE_BYTES {
+            return Err(anyhow!("WASM plugin '{name}' exceeds the size limit"));
+        }
         let mut config = Config::new();
         config.consume_fuel(true);
         let engine = Engine::new(&config).map_err(|e| anyhow!("wasmtime engine: {e}"))?;

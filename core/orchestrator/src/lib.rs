@@ -117,7 +117,11 @@ impl Reviewer {
     /// as strong — listing it proves it exists). A 0-byte
     /// "deliverable" no longer verifies. Without a root (unit
     /// tests, offline checks) the old existence-only rule applies.
-    pub fn review_in(step: &PlanStep, evidence: &[Evidence], workspace_root: Option<&std::path::Path>) -> Review {
+    pub fn review_in(
+        step: &PlanStep,
+        evidence: &[Evidence],
+        workspace_root: Option<&std::path::Path>,
+    ) -> Review {
         if evidence.is_empty() {
             return Review {
                 verdict: ReviewVerdict::Rejected,
@@ -133,7 +137,7 @@ impl Reviewer {
             }
             Evidence::CommandExit { code, .. } => *code == 0,
             Evidence::TestPassed { .. } => true,
-            Evidence::TestSuite { failed, .. } => *failed == 0,
+            Evidence::TestSuite { passed, failed } => *passed > 0 && *failed == 0,
             Evidence::CheckpointCreated { .. } => true,
             Evidence::CheckpointRestored { .. } => true,
             Evidence::HttpStatus { status, .. } => (200..300).contains(status),
@@ -184,9 +188,14 @@ impl Reviewer {
         } else {
             root.join(p)
         };
-        match std::fs::metadata(&full) {
-            Ok(m) => m.is_dir() || m.len() > 0,
-            Err(_) => false,
+        // Canonicalise so a symlink inside the workspace pointing
+        // out does not count as workspace evidence.
+        let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        match full.canonicalize() {
+            Ok(canon) if canon.starts_with(&root_canon) => std::fs::metadata(&canon)
+                .map(|m| m.is_dir() || m.len() > 0)
+                .unwrap_or(false),
+            _ => false,
         }
     }
 }
@@ -548,8 +557,8 @@ mod tests {
     fn reviewer_rejects_empty_deliverable_when_workspace_is_checked() {
         // B1: a 0-byte output.md must not verify, even with
         // FileCreated evidence.
-        let dir = std::env::temp_dir()
-            .join(format!("dream-orchestrator-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("dream-orchestrator-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("output.md"), "").unwrap();
         let plan = Planner::plan("Create a file");

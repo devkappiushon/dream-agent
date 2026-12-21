@@ -21,7 +21,7 @@ use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-pub const USER_AGENT: &str = "dream-agent/1.0.0 (research; +https://example.com/dream-agent)";
+pub const USER_AGENT: &str = "dream-agent/1.0.1 (research; +https://example.com/dream-agent)";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Source {
@@ -179,9 +179,17 @@ pub fn strip_html(html: &str) -> String {
 
 /// Extract the `<title>` of an HTML document, if any.
 pub fn extract_title(html: &str) -> Option<String> {
-    let lower = html.to_lowercase();
-    let start = lower.find("<title>")? + "<title>".len();
-    let end = lower[start..].find("</title>")? + start;
+    // ASCII case-insensitive byte search: lowercasing the whole
+    // document shifts byte offsets for characters whose lowercase
+    // form has a different length (e.g. 'İ'), corrupting the slice
+    // or panicking on a non-char-boundary.
+    fn find_ci(hay: &str, needle: &str) -> Option<usize> {
+        let h = hay.as_bytes();
+        let n = needle.as_bytes();
+        h.windows(n.len()).position(|w| w.eq_ignore_ascii_case(n))
+    }
+    let start = find_ci(html, "<title>")? + "<title>".len();
+    let end = find_ci(&html[start..], "</title>")? + start;
     let title = strip_html(&html[start..end]);
     if title.is_empty() {
         None
@@ -298,7 +306,54 @@ pub fn search_wikipedia(query: &str, max_results: usize) -> Result<Vec<Source>> 
 /// Follows the tool allowlist rule of the caller: this function
 /// itself does not enforce a domain allowlist — callers (the tool
 /// registry, the CLI) decide which URLs may be fetched.
+/// Research fetches search-result URLs, which are attacker-
+/// influenceable: only public http/https hosts, no userinfo, no
+/// private/loopback/link-local literal IPs.
+pub fn validate_public_url(url: &str) -> Result<()> {
+    dream_http::validate_http_url(url)?;
+    let rest = url.split("://").nth(1).unwrap_or("");
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return Err(anyhow!("URLs with userinfo are not fetched: {url}"));
+    }
+    let host = if let Some(r) = authority.strip_prefix('[') {
+        r.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    }
+    .to_ascii_lowercase();
+    if host.is_empty() || host == "localhost" || host.ends_with(".local") {
+        return Err(anyhow!("refusing to fetch local host: {host}"));
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        let bad = match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_private()
+                    || v4.is_loopback()
+                    || v4.is_link_local()
+                    || v4.is_multicast()
+                    || v4.is_unspecified()
+                    || v4.is_broadcast()
+                    || v4.is_documentation()
+            }
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_multicast()
+                    || v6.is_unspecified()
+                    || (v6.segments()[0] & 0xfe00) == 0xfc00
+                    || (v6.segments()[0] & 0xffc0) == 0xfe80
+                    || v6.to_ipv4_mapped().is_some()
+            }
+        };
+        if bad {
+            return Err(anyhow!("refusing to fetch non-public IP: {host}"));
+        }
+    }
+    Ok(())
+}
+
 pub fn fetch_page(url: &str) -> Result<Source> {
+    validate_public_url(url)?;
     let html = http_get(url)?;
     let title = extract_title(&html).unwrap_or_else(|| url.to_string());
     let text = strip_html(&html);

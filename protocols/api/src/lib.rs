@@ -74,7 +74,7 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 use tokio_stream::StreamExt as _;
 use tower_http::cors::CorsLayer;
 
-pub const API_VERSION: &str = "1.0.0";
+pub const API_VERSION: &str = "1.0.1";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HealthResponse {
@@ -158,6 +158,7 @@ impl ApiState {
 pub struct ApiServer {
     pub addr: String,
     pub mode: String,
+    pub allow_unauthenticated_expose: bool,
     pub token: Option<String>,
     pub data_dir: PathBuf,
     pub workspace_root: PathBuf,
@@ -170,6 +171,7 @@ impl ApiServer {
         Self {
             addr: addr.to_string(),
             mode: mode.to_string(),
+            allow_unauthenticated_expose: false,
             token: std::env::var("DREAM_API_TOKEN").ok(),
             data_dir: default_data_dir(),
             workspace_root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
@@ -184,6 +186,11 @@ impl ApiServer {
 
     pub fn with_data_dir(mut self, data_dir: PathBuf) -> Self {
         self.data_dir = data_dir;
+        self
+    }
+
+    pub fn allow_unauthenticated_expose(mut self, allow: bool) -> Self {
+        self.allow_unauthenticated_expose = allow;
         self
     }
 
@@ -245,16 +252,33 @@ impl ApiServer {
             .layer(middleware::from_fn_with_state(state.clone(), auth))
             .with_state(state.clone());
         Router::new()
-            .route("/health", get(health))
+            // Only the public health probe gets CORS (the desktop
+            // shell polls it cross-origin). Permissive CORS on the
+            // whole router let any website call the localhost API
+            // from the user's browser and read the responses.
+            .route("/health", get(health).layer(CorsLayer::permissive()))
             .route("/", get(dashboard))
             .merge(protected)
-            // Permissive CORS: the API is a localhost service for the
-            // local dashboard (Phase 6). Token auth still applies to
-            // every protected route when a token is configured.
-            .layer(CorsLayer::permissive())
     }
 
     pub async fn serve(&self) -> Result<()> {
+        // Non-loopback binds require a real token, whatever --addr
+        // the caller passed (not only via an --expose flag).
+        let socket: std::net::SocketAddr = self
+            .addr
+            .parse()
+            .map_err(|e| anyhow!("invalid bind address {}: {}", self.addr, e))?;
+        let has_token = self
+            .token
+            .as_deref()
+            .map(|t| !t.trim().is_empty())
+            .unwrap_or(false);
+        if !socket.ip().is_loopback() && !has_token && !self.allow_unauthenticated_expose {
+            return Err(anyhow!(
+                "refusing to bind {} without an API token (set DREAM_API_TOKEN, or explicitly allow unauthenticated expose)",
+                self.addr
+            ));
+        }
         let listener = tokio::net::TcpListener::bind(&self.addr).await?;
         // Schedules run while the server is alive (Phase 7): a
         // background task ticks every 30 s and executes due
@@ -306,7 +330,39 @@ async fn auth(
     req: axum::http::Request<axum::body::Body>,
     next: Next,
 ) -> Response {
+    // Observe mode is read-only at the API boundary too, not only
+    // inside the runtime: mutating endpoints are refused outright.
+    if state.mode == "observe" && req.method() == axum::http::Method::POST {
+        let path = req.uri().path();
+        const MUTATING: &[&str] = &[
+            "/v1/skills/run",
+            "/v1/skills/test",
+            "/v1/workflows/run",
+            "/v1/workflows/save",
+            "/v1/voice/transcribe",
+            "/v1/schedules",
+            "/v1/schedules/run-now",
+            "/v1/remotes",
+            "/v1/remote/run",
+        ];
+        if MUTATING.contains(&path) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({"error": "observe mode is read-only; this endpoint mutates state"})),
+            )
+                .into_response();
+        }
+    }
     if let Some(token) = &state.token {
+        // An empty configured token must fail closed, never match
+        // a bare "Bearer " header.
+        if token.trim().is_empty() {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({"error": "API token is configured but empty; refusing all requests"})),
+            )
+                .into_response();
+        }
         // Phase 8 (security audit): compare in constant time so the
         // check does not leak the token's correct prefix through
         // timing. The expected value is built once per request; the
@@ -462,10 +518,19 @@ async fn skill_test(
     Json(body): Json<SkillRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let registry = dream_skills::SkillRegistry::new(&state.skills_dir()).map_err(err500)?;
-    let out = registry
-        .test(&body.name, &state.workspace_root)
-        .map_err(err500)?;
-    Ok(Json(out))
+    // Test in a scratch workspace, as documented — not the real one.
+    let scratch = std::env::temp_dir().join(format!(
+        "dream-skill-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&scratch).map_err(err500)?;
+    let out = registry.test(&body.name, &scratch);
+    let _ = std::fs::remove_dir_all(&scratch);
+    Ok(Json(out.map_err(err500)?))
 }
 
 /// The web dashboard (Phase 6): a single static HTML page, no build
@@ -702,6 +767,17 @@ async fn workflow_save(
     body.workflow.validate().map_err(err500)?;
     let dir = state.workspace_root.join("workflows");
     std::fs::create_dir_all(&dir).map_err(err500)?;
+    // A symlinked workflows/ dir must not redirect the write out.
+    let root = state
+        .workspace_root
+        .canonicalize()
+        .unwrap_or_else(|_| state.workspace_root.clone());
+    let dir = dir.canonicalize().map_err(err500)?;
+    if !dir.starts_with(&root) {
+        return Err(err500(anyhow!(
+            "workflows directory escapes the workspace via a symlink"
+        )));
+    }
     let safe_name: String = body
         .workflow
         .name
@@ -761,15 +837,26 @@ async fn voice_transcribe(
         "m4a" => "m4a",
         _ => "webm",
     };
+    // create_new with a pid+nanos name: a pre-planted symlink at a
+    // predictable temp path must not redirect the write.
     let tmp = std::env::temp_dir().join(format!(
-        "dream-voice-api-{}.{}",
+        "dream-voice-api-{}-{}.{}",
+        std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0),
         ext
     ));
-    std::fs::write(&tmp, &bytes).map_err(err500)?;
+    {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(err500)?;
+        f.write_all(&bytes).map_err(err500)?;
+    }
     let result = tokio::task::spawn_blocking(move || {
         let r = dream_voice::transcribe(&tmp);
         let _ = std::fs::remove_file(&tmp);
@@ -876,13 +963,11 @@ async fn run_due_schedules(state: &Arc<ApiState>) {
     for schedule in due {
         let status = match schedule.kind {
             dream_cron::ScheduleKind::Workflow => {
-                let path = Path::new(&schedule.target);
-                let path = if path.exists() {
-                    path.to_path_buf()
-                } else {
-                    state.workspace_root.join(&schedule.target)
-                };
-                match dream_workflows::Workflow::load(&path) {
+                // Same confinement as /v1/workflows/run: a schedule
+                // target must not point outside the workspace.
+                let loaded = resolve_workflow_path(state, &schedule.target)
+                    .and_then(|path| dream_workflows::Workflow::load(&path));
+                match loaded {
                     Ok(wf) => {
                         let mode = Mode::parse(&state.mode).unwrap_or(Mode::Supervised);
                         let runner = dream_workflows::WorkflowRunner::new(
@@ -942,8 +1027,8 @@ async fn schedules_run_now(
     // as POST /v1/run.
     let status = match schedule.kind {
         dream_cron::ScheduleKind::Workflow => {
-            let wf =
-                dream_workflows::Workflow::load(Path::new(&schedule.target)).map_err(err500)?;
+            let path = resolve_workflow_path(&state, &schedule.target).map_err(err500)?;
+            let wf = dream_workflows::Workflow::load(&path).map_err(err500)?;
             let mode = Mode::parse(&state.mode).unwrap_or(Mode::Supervised);
             let runner = dream_workflows::WorkflowRunner::new(
                 state.workspace_root.clone(),
@@ -1069,11 +1154,18 @@ async fn mcp_sse(
         state.sessions.fetch_add(1, Ordering::SeqCst)
     );
     let (tx, rx) = mpsc::unbounded_channel::<String>();
-    state
-        .mcp_sessions
-        .lock()
-        .await
-        .insert(session_id.clone(), tx);
+    {
+        let mut sessions = state.mcp_sessions.lock().await;
+        // Bound session growth; dead sessions are pruned on insert.
+        sessions.retain(|_, tx| !tx.is_closed());
+        if sessions.len() >= 64 {
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({"error": "too many MCP sessions"})),
+            ));
+        }
+        sessions.insert(session_id.clone(), tx);
+    }
     let endpoint = Event::default()
         .event("endpoint")
         .data(format!("/mcp/messages?session_id={}", session_id));
@@ -1100,15 +1192,21 @@ async fn mcp_messages(
             Json(serde_json::json!({"error": "missing session_id query parameter"})),
         ));
     };
+    // Validate the session BEFORE executing anything: an unknown
+    // session must not cause tool execution whose response is then
+    // discarded.
+    let tx = {
+        let sessions = state.mcp_sessions.lock().await;
+        let Some(tx) = sessions.get(&session_id) else {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error": "unknown MCP session; reconnect to /mcp/sse"})),
+            ));
+        };
+        tx.clone()
+    };
     let resp = state.mcp.handle(&req).await;
     let text = serde_json::to_string(&resp).map_err(err500)?;
-    let sessions = state.mcp_sessions.lock().await;
-    let Some(tx) = sessions.get(&session_id) else {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "unknown MCP session; reconnect to /mcp/sse"})),
-        ));
-    };
     tx.send(text)
         .map_err(|_| err500(anyhow!("MCP SSE session closed")))?;
     Ok(StatusCode::ACCEPTED)

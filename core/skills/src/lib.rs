@@ -162,15 +162,33 @@ impl SkillRegistry {
     }
 
     fn load_registry(&self) -> HashMap<String, SkillManifest> {
-        let Ok(text) = std::fs::read_to_string(self.registry_path()) else {
-            return HashMap::new();
-        };
-        serde_json::from_str(&text).unwrap_or_default()
+        self.load_registry_checked().unwrap_or_default()
+    }
+
+    /// Missing file = empty registry; a corrupt file is an error.
+    /// Mutating paths use this so a corrupt registry is never
+    /// silently overwritten (losing every registration).
+    fn load_registry_checked(&self) -> Result<HashMap<String, SkillManifest>> {
+        match std::fs::read_to_string(self.registry_path()) {
+            Ok(text) => serde_json::from_str(&text).map_err(|e| {
+                anyhow!(
+                    "skill registry {} is corrupt: {e}",
+                    self.registry_path().display()
+                )
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     fn save_registry(&self, registry: &HashMap<String, SkillManifest>) -> Result<()> {
         let text = serde_json::to_string_pretty(registry)?;
-        std::fs::write(self.registry_path(), text)?;
+        // Atomic replace: a crash mid-write must not corrupt it.
+        let tmp = self
+            .dir
+            .join(format!(".registry.json.tmp-{}", std::process::id()));
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, self.registry_path())?;
         Ok(())
     }
 
@@ -182,7 +200,7 @@ impl SkillRegistry {
             .map_err(|e| anyhow!("cannot read skill {}: {}", path.display(), e))?;
         let mut manifest = parse_manifest(path, &source)?;
         // Preserve an existing rating across reinstalls.
-        let mut registry = self.load_registry();
+        let mut registry = self.load_registry_checked()?;
         if let Some(old) = registry.get(&manifest.name) {
             manifest.rating = old.rating;
             manifest.ratings_count = old.ratings_count;
@@ -200,7 +218,7 @@ impl SkillRegistry {
 
     pub fn uninstall(&self, name: &str) -> Result<()> {
         validate_skill_name(name)?;
-        let mut registry = self.load_registry();
+        let mut registry = self.load_registry_checked()?;
         if registry.remove(name).is_none() {
             return Err(anyhow!("skill '{}' is not installed", name));
         }
@@ -241,7 +259,7 @@ impl SkillRegistry {
         if !(1..=5).contains(&stars) {
             return Err(anyhow!("rating must be 1–5 stars, got {}", stars));
         }
-        let mut registry = self.load_registry();
+        let mut registry = self.load_registry_checked()?;
         let manifest = registry
             .get_mut(name)
             .ok_or_else(|| anyhow!("skill '{}' is not installed", name))?;
@@ -297,14 +315,35 @@ impl SkillRegistry {
         extra_context: &serde_json::Value,
     ) -> Result<serde_json::Value> {
         validate_skill_name(name)?;
+        // The registry is the trust record: a file dropped into
+        // installed/ (or swapped after install to declare more
+        // capabilities) must not run until it is (re)installed.
+        let manifest = self.info(name)?;
         let path = self.installed_path(name);
-        if !path.exists() {
+        let installed_dir = self.dir.join("installed");
+        let canon = path
+            .canonicalize()
+            .map_err(|_| anyhow!("skill '{}' is not installed (see `dream skill list`)", name))?;
+        let dir_canon = installed_dir
+            .canonicalize()
+            .unwrap_or_else(|_| installed_dir.clone());
+        if !canon.starts_with(&dir_canon) {
             return Err(anyhow!(
-                "skill '{}' is not installed (see `dream skill list`)",
+                "skill '{}' file escapes the installed directory via a symlink; refusing to run",
                 name
             ));
         }
         let skill: LuaSkill = LuaLoader::load(&path)?;
+        let mut declared = skill.capabilities.clone();
+        declared.sort();
+        let mut registered = manifest.capabilities.clone();
+        registered.sort();
+        if skill.name != name || declared != registered {
+            return Err(anyhow!(
+                "skill '{}' changed since install (name/capabilities differ from the registry); reinstall it to re-validate",
+                name
+            ));
+        }
         LuaExecutor::execute(
             &skill,
             &ExecutionContext::new(workspace.to_path_buf()),
@@ -462,7 +501,15 @@ return skill
     fn traversal_skill_names_are_rejected() {
         // m4: a crafted name must not escape `installed/`.
         let (dir, reg) = registry();
-        for bad in ["../evil", "..\\evil", "a/b", "a.b", "", "has space", "semi;colon"] {
+        for bad in [
+            "../evil",
+            "..\\evil",
+            "a/b",
+            "a.b",
+            "",
+            "has space",
+            "semi;colon",
+        ] {
             assert!(validate_skill_name(bad).is_err(), "{bad}");
             assert!(reg.run(bad, &dir.path, &serde_json::json!({})).is_err());
             assert!(reg.uninstall(bad).is_err());

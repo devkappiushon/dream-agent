@@ -112,10 +112,7 @@ impl SandboxBackend {
     /// the caller explicitly opts in with
     /// [`SandboxConfig::allow_weak_sandbox`].
     pub fn has_mount_and_network_isolation(self) -> bool {
-        matches!(
-            self,
-            SandboxBackend::Docker | SandboxBackend::Bubblewrap
-        )
+        matches!(self, SandboxBackend::Docker | SandboxBackend::Bubblewrap)
     }
 
     fn command_exists(cmd: &str) -> bool {
@@ -273,6 +270,34 @@ impl Sandbox {
     /// `allow_weak_sandbox` is set — a machine without docker/bwrap
     /// never silently degrades to policy-only confinement.
     pub async fn run(&self, program: &str, args: &[String]) -> Result<SandboxResult> {
+        // A leading-dash program would be parsed as a wrapper option
+        // (bwrap/docker/unshare/env/prlimit), not as the program.
+        if program.is_empty() || program.starts_with('-') {
+            return Err(anyhow!("invalid sandbox program: {program:?}"));
+        }
+        for (k, _) in &self.config.extra_env {
+            if k.is_empty()
+                || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                || k.chars()
+                    .next()
+                    .map(|c| c.is_ascii_digit())
+                    .unwrap_or(false)
+            {
+                return Err(anyhow!("invalid extra_env key: {k:?}"));
+            }
+        }
+        for (_, dest) in &self.config.extra_ro_binds {
+            let d = std::path::Path::new(dest);
+            if !d.is_absolute()
+                || ["/proc", "/dev", "/home", "/root", "/tmp/workspace"]
+                    .iter()
+                    .any(|s| d.starts_with(s))
+            {
+                return Err(anyhow!(
+                    "extra_ro_binds destination {dest} would override a protected sandbox path"
+                ));
+            }
+        }
         if is_blocklisted(program) {
             return Err(anyhow!(
                 "program is blocklisted in the sandbox: {}",
@@ -285,6 +310,11 @@ impl Sandbox {
             ));
         }
         let mut warnings: Vec<String> = Vec::new();
+        if self.backend == SandboxBackend::Docker
+            && (!self.config.extra_env.is_empty() || !self.config.extra_ro_binds.is_empty())
+        {
+            warnings.push("WARNING: docker backend ignores extra_env/extra_ro_binds".to_string());
+        }
         if !self.backend.has_mount_and_network_isolation() {
             if !self.config.allow_weak_sandbox {
                 return Err(anyhow!(
@@ -354,18 +384,32 @@ impl Sandbox {
         // pipe buffer. `wait_with_output` is not usable here — it
         // takes ownership of the child, and on timeout we still
         // need the child to kill its process group and reap it.
-        let mut stdout_pipe = child.stdout.take().expect("stdout was piped");
-        let mut stderr_pipe = child.stderr.take().expect("stderr was piped");
-        let mut stdout_task = tokio::spawn(async move {
+        let stdout_pipe = child.stdout.take().expect("stdout was piped");
+        let stderr_pipe = child.stderr.take().expect("stderr was piped");
+        // Drain with a cap: keep the first 256 KiB of each stream,
+        // discard the rest, but keep reading so the child never
+        // blocks on a full pipe. Unbounded read_to_end let a chatty
+        // sandboxed command OOM the host before the timeout.
+        async fn drain_capped<R: tokio::io::AsyncRead + Unpin>(mut pipe: R) -> Vec<u8> {
+            use tokio::io::AsyncReadExt as _;
+            const CAP: usize = 256 * 1024;
             let mut buf = Vec::new();
-            let _ = tokio::io::AsyncReadExt::read_to_end(&mut stdout_pipe, &mut buf).await;
+            let mut chunk = [0u8; 8192];
+            loop {
+                match pipe.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if buf.len() < CAP {
+                            let take = (CAP - buf.len()).min(n);
+                            buf.extend_from_slice(&chunk[..take]);
+                        }
+                    }
+                }
+            }
             buf
-        });
-        let mut stderr_task = tokio::spawn(async move {
-            let mut buf = Vec::new();
-            let _ = tokio::io::AsyncReadExt::read_to_end(&mut stderr_pipe, &mut buf).await;
-            buf
-        });
+        }
+        let mut stdout_task = tokio::spawn(drain_capped(stdout_pipe));
+        let mut stderr_task = tokio::spawn(drain_capped(stderr_pipe));
         let fut = async {
             let status = child.wait().await?;
             let stdout = (&mut stdout_task).await.unwrap_or_default();
@@ -694,8 +738,7 @@ mod tests {
         assert!(argv.contains(&"--pids-limit".to_string()));
         assert!(argv.contains(&"64".to_string()));
         assert!(
-            argv.iter()
-                .any(|a| a.starts_with("alpine:3.20@sha256:")),
+            argv.iter().any(|a| a.starts_with("alpine:3.20@sha256:")),
             "image must be pinned by digest, got: {:?}",
             argv
         );
@@ -865,11 +908,7 @@ mod tests {
         cfg.allow_weak_sandbox = true;
         let sb = Sandbox::with_backend(cfg, SandboxBackend::RestrictedProcess);
         let secs = unique_sleep_secs();
-        let script = format!(
-            "echo $$ > {}; sleep {}",
-            pidfile.display(),
-            secs
-        );
+        let script = format!("echo $$ > {}; sleep {}", pidfile.display(), secs);
         let r = sb
             .run("/bin/sh", &["-c".to_string(), script])
             .await
@@ -883,7 +922,12 @@ mod tests {
             .unwrap();
         // kill(pid, 0) succeeds iff the process still exists.
         let alive = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
-        assert!(!alive, "pid {} from {} still alive after timeout", pid, pidfile.display());
+        assert!(
+            !alive,
+            "pid {} from {} still alive after timeout",
+            pid,
+            pidfile.display()
+        );
         // SIGKILL is delivered by the group kill, but the grandchild
         // may take a scheduling tick to actually die — poll briefly
         // (like the sibling test) instead of asserting in the same
@@ -896,11 +940,7 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        assert!(
-            gone,
-            "sleep {} grandchild still alive after timeout",
-            secs
-        );
+        assert!(gone, "sleep {} grandchild still alive after timeout", secs);
     }
 
     #[tokio::test]

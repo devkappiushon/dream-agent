@@ -701,7 +701,20 @@ impl AgentRuntime {
                     // for that exact action instead.
                     let approved = match (&self.approver, result.category) {
                         (Some(a), Some(cat)) => {
-                            let ok = a.approve(cat, &step.description);
+                            // Show the actual tool + arguments, not
+                            // only the (model-written) description: a
+                            // benign description must not smuggle a
+                            // different path/command past the user.
+                            let args_text: String =
+                                dream_tools::redact_secrets(&step.args.to_string())
+                                    .chars()
+                                    .take(300)
+                                    .collect();
+                            let action = format!(
+                                "{} [tool: {} args: {}]",
+                                step.description, step.tool, args_text
+                            );
+                            let ok = a.approve(cat, &action);
                             if ok {
                                 if cat.is_hard_boundary() {
                                     match &result.approval_action {

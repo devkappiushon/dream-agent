@@ -4,6 +4,109 @@ All notable changes to Dream Agent will be documented here. The
 format is based on Keep a Changelog, and this project adheres to
 Semantic Versioning once it reaches 1.0.0.
 
+## [1.0.1] — 2026-12-21 — Security/correctness audit (wave 4)
+
+Systematic audit of the Rust core, Lua/WASM runtimes, tools, API/MCP,
+browser, sandbox and CLI. Every fix below was reproduced first
+(failing test, crash, or hang) unless noted. 465 tests pass
+(439 before, +26 regression tests), clippy clean.
+
+### Fixed — security boundaries
+
+- **API**: permissive CORS removed (only public `/health` keeps it, for
+  the desktop shell); an empty `DREAM_API_TOKEN` fails closed instead of
+  matching `Bearer `; non-loopback binds are refused without a token
+  whatever `--addr` is passed; Observe mode refuses mutating endpoints;
+  MCP messages validate the session *before* executing; scheduled
+  workflow targets are workspace-confined like `/v1/workflows/run`;
+  `workflows/` symlink escape and predictable voice temp files fixed;
+  dashboard inline handlers are JS-string-encoded (quote-breakout XSS).
+- **Browser**: only http/https navigation (no `file://`/`javascript:`/
+  leading-dash Chromium switches), cloud-metadata/link-local refused,
+  local pages only through the workspace-confined path (link navigation
+  stays in the root), `verify_local_page` canonical confinement,
+  `browser_login` only accepts login-shaped env-var names (a caller
+  could previously point it at `OPENAI_API_KEY` + an attacker form) and
+  https/localhost only, password forms never submit via GET, typed
+  values are cleared on submit, history strips query strings.
+- **HTTP**: only http/https reaches either transport (a `file://` URL
+  previously fell through to the curl fallback and read local files);
+  curl gets `--proto` restrictions, `--max-filesize` and `--` before
+  the URL; response bodies capped; IPv6 loopback proxy check fixed.
+- **Tools**: screenshot `out` paths confined to the workspace;
+  `git -c alias.p=push p` and other config smuggling blocked in
+  terminal/sandbox (plus `npm publish`/`docker push`); read-only git
+  tools scrub env and neutralise repo-config command execution
+  (fsmonitor/pager/hooks/external diff/protocol helpers); `git_commit`
+  refuses to stage secret-looking files and reports rollback honestly;
+  one-shot publish approvals are consumed only after validation +
+  checkpoint; `research_topic` also requires FilesystemWrite;
+  `web_fetch` refuses userinfo and IPv4-mapped/NAT64/multicast/
+  documentation IPv6, body capped; secret redaction covers
+  `--password x`, `"password": "x"`, `Bearer x` and URL userinfo.
+- **Permissions**: `MemoryWrite` is mutating (Observe previously
+  allowed it); `path_allowed` rejects empty roots and `..` traversal.
+- **Lua/WASM**: cyclic/deeply-nested return tables are a clean error,
+  not a host stack overflow; print/log output capped; `list_files`
+  symlink cycles terminate; `read_file` requires a regular file and
+  reads with a hard cap; executor re-validates capabilities; WASM gets
+  a 64 MiB memory limit, log cap and plugin size cap.
+- **Checkpoints**: restore pre-validates checksums, destination
+  parents and types *before* deleting anything (a corrupt checkpoint
+  previously deleted newer files first); parent-symlink escape
+  refused; a secret file behind an innocent symlink name is no longer
+  copied into the snapshot; more secret patterns; id collisions and
+  symlinked checkpoint dirs handled.
+- **Skills/MCP/sandbox/remote**: a skill file swapped after install
+  (name/capabilities differing from the registry) refuses to run;
+  corrupt registry is never silently overwritten; registry saves are
+  atomic; MCP stdio servers get a scrubbed env and `kill_on_drop`,
+  response lines/SSE chunks/events capped, server-supplied SSE
+  endpoints must stay on the connected origin; sandbox rejects
+  leading-dash programs, bad `extra_env` keys and protected bind
+  destinations, and warns when Docker ignores extra env/binds;
+  remote tokens are not sent to `/health` and not stored for
+  plaintext-http non-loopback remotes; research deep-fetch validates
+  public URLs (SSRF).
+
+### Fixed — correctness / data loss
+
+- `fs_append` no longer destroys non-UTF8 files; `fs_delete`/`fs_move`/
+  `fs_copy` refuse the workspace root, self-copy and copy/move into
+  itself; trash/backup names are unique (same-second collisions
+  overwrote); `fs_restore` refuses symlinked trash entries; zip
+  extraction fails closed when entry listing fails; `fs_read` capped.
+- Calculator deep nesting errors instead of stack-overflowing.
+- Terminal/sandbox output is drained with a cap (unbounded collection
+  could OOM the agent); exit-0 is no longer reported as a passed test,
+  and a 0-passed/0-failed suite is not strong evidence.
+- Google/Gemini provider now sends `x-goog-api-key` (requests
+  previously went out unauthenticated); empty API keys rejected.
+- Memory `delete_all` also deletes the vector index (deleted memory
+  stayed searchable) and export includes it.
+- Cron: huge steps no longer overflow; Feb-29 schedules are found
+  (5-year scan). Research title extraction no longer corrupts/panics
+  on Unicode. Clipboard (xclip/xsel) and festival TTS stdin deadlocks
+  fixed. CLI: invalid `--mode`/config mode is an error (no silent
+  fallback to autonomous), chat EOF exits, failed runs exit non-zero,
+  approval prompt shows tool + redacted args, strips control
+  characters, and cannot be answered by a stale reader thread.
+- `test_generate` validates the function identifier and never
+  overwrites an existing test file.
+
+### Known residual risks (documented, not fixed here)
+
+- TOCTOU symlink swaps between path resolution and file operation
+  (needs descriptor-relative I/O); hardlinks to outside files are not
+  detected by symlink confinement.
+- Bubblewrap still exposes host `/proc` (no PID namespace on hosts
+  where a fresh proc mount is forbidden — see `docs/SANDBOX.md`).
+- Browser localhost/LAN navigation remains allowed by design (local
+  dev-server testing); only metadata/link-local is refused. DNS
+  rebinding for allowlisted research/web-fetch domains is not pinned.
+- Approval grants a category for the run (hard boundaries stay
+  one-shot per action).
+
 ## [1.0.0] — 2026-11-28 — Phase 8: Public Release
 
 ### Added

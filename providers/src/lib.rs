@@ -233,10 +233,18 @@ impl HttpProvider {
     /// then falls back to the next provider in the chain.
     pub fn from_env(kind: ProviderKind, model: Option<String>) -> Result<Self> {
         let api_key = match kind.api_key_env() {
-            Some(env) => Some(
-                std::env::var(env)
-                    .with_context(|| format!("{} is not set (required for {})", env, kind.id()))?,
-            ),
+            Some(env) => {
+                let key = std::env::var(env)
+                    .with_context(|| format!("{} is not set (required for {})", env, kind.id()))?;
+                if key.trim().is_empty() {
+                    return Err(anyhow::anyhow!(
+                        "{} is set but empty (required for {})",
+                        env,
+                        kind.id()
+                    ));
+                }
+                Some(key)
+            }
             None => None,
         };
         Ok(Self::new(
@@ -268,7 +276,10 @@ impl HttpProvider {
     fn auth_header(&self) -> Option<(String, String)> {
         match self.kind {
             ProviderKind::Anthropic => self.api_key.clone().map(|k| ("x-api-key".into(), k)),
-            ProviderKind::Google | ProviderKind::Ollama | ProviderKind::Demo => None,
+            // Gemini authenticates with x-goog-api-key; returning None
+            // here meant every Google request went out unauthenticated.
+            ProviderKind::Google => self.api_key.clone().map(|k| ("x-goog-api-key".into(), k)),
+            ProviderKind::Ollama | ProviderKind::Demo => None,
             _ => self
                 .api_key
                 .clone()
@@ -482,6 +493,20 @@ mod tests {
             temperature: 0.5,
             json_mode: false,
         }
+    }
+
+    #[test]
+    fn google_provider_sends_api_key_header() {
+        // Fake key, request construction only — no network call.
+        let p = HttpProvider::new(
+            ProviderKind::Google,
+            "gemini-test".to_string(),
+            Some("fake-test-key".to_string()),
+        );
+        assert_eq!(
+            p.auth_header(),
+            Some(("x-goog-api-key".to_string(), "fake-test-key".to_string()))
+        );
     }
 
     #[test]

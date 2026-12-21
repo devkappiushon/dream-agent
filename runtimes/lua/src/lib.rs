@@ -55,6 +55,8 @@ pub const ALLOWED_CAPABILITIES: &[&str] = &["list_files", "read_file", "calculat
 pub const MAX_READ_BYTES: u64 = 256 * 1024;
 /// Maximum files `list_files` will return.
 pub const MAX_LIST_FILES: usize = 500;
+/// Total captured `print` output per skill run.
+pub const MAX_PRINT_LOG_BYTES: usize = 256 * 1024;
 /// Default instruction budget (hook fires every 10,000 instructions).
 pub const DEFAULT_INSTRUCTION_BUDGET: u64 = 2_000_000;
 /// Default Lua memory limit (32 MiB).
@@ -202,6 +204,18 @@ impl LuaExecutor {
         ctx: &ExecutionContext,
         extra_context: &serde_json::Value,
     ) -> Result<serde_json::Value> {
+        // Re-validate capabilities here, not only in the loader: a
+        // manually constructed LuaSkill must not smuggle in a
+        // capability the loader would have refused.
+        for cap in &skill.capabilities {
+            if !ALLOWED_CAPABILITIES.contains(&cap.as_str()) {
+                return Err(anyhow!(
+                    "Lua skill '{}' requests capability '{}', which is not allowed",
+                    skill.name,
+                    cap
+                ));
+            }
+        }
         let lua = Lua::new_with(StdLib::ALL_SAFE, LuaOptions::default())
             .map_err(|e| anyhow!("failed to create Lua state: {e}"))?;
         lua.set_memory_limit(ctx.memory_limit_bytes)
@@ -237,7 +251,7 @@ impl LuaExecutor {
         }
 
         // `print` is captured into a log instead of writing to stdout.
-        let print_log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let print_log: Arc<Mutex<(Vec<String>, usize)>> = Arc::new(Mutex::new((Vec::new(), 0)));
         let log_for_print = Arc::clone(&print_log);
         let print_fn = lua
             .create_function(move |_, args: mlua::MultiValue| {
@@ -252,10 +266,16 @@ impl LuaExecutor {
                         other => format!("{:?}", other),
                     })
                     .collect();
-                log_for_print
+                // Cap total captured output: Lua's memory/instruction
+                // limits do not bound copies made on the host side.
+                let line = parts.join("\t");
+                let mut log = log_for_print
                     .lock()
-                    .map_err(|_| mlua::Error::RuntimeError("print log poisoned".into()))?
-                    .push(parts.join("\t"));
+                    .map_err(|_| mlua::Error::RuntimeError("print log poisoned".into()))?;
+                if log.1 + line.len() <= MAX_PRINT_LOG_BYTES {
+                    log.1 += line.len();
+                    log.0.push(line);
+                }
                 Ok(())
             })
             .map_err(&merr)?;
@@ -368,7 +388,8 @@ impl LuaExecutor {
         obj.insert(
             "print_log".to_string(),
             serde_json::Value::Array(
-                log.iter()
+                log.0
+                    .iter()
                     .map(|l| serde_json::Value::String(l.clone()))
                     .collect(),
             ),
@@ -484,7 +505,14 @@ fn list_files_confined(workspace_root: &Path, raw_path: &str) -> Result<Vec<Stri
         .unwrap_or_else(|_| workspace_root.to_path_buf());
     let mut out: Vec<String> = Vec::new();
     let mut stack: Vec<PathBuf> = vec![dir];
+    // In-workspace directory symlinks can form cycles (a/loop -> a);
+    // without a visited set the walk never terminates.
+    let mut visited: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
     while let Some(d) = stack.pop() {
+        let canon = d.canonicalize().unwrap_or_else(|_| d.clone());
+        if !visited.insert(canon) {
+            continue;
+        }
         let mut entries: Vec<_> = std::fs::read_dir(&d)
             .map_err(|e| anyhow!("cannot list {}: {}", d.display(), e))?
             .collect();
@@ -533,6 +561,9 @@ fn read_file_confined(workspace_root: &Path, raw_path: &str) -> Result<String> {
     let path = confined_path(workspace_root, raw_path)?;
     let meta =
         std::fs::metadata(&path).map_err(|e| anyhow!("cannot read '{}': {}", raw_path, e))?;
+    if !meta.is_file() {
+        return Err(anyhow!("'{}' is not a regular file", raw_path));
+    }
     if meta.len() > MAX_READ_BYTES {
         return Err(anyhow!(
             "file '{}' is larger than the {} KiB read limit",
@@ -540,10 +571,31 @@ fn read_file_confined(workspace_root: &Path, raw_path: &str) -> Result<String> {
             MAX_READ_BYTES / 1024
         ));
     }
-    std::fs::read_to_string(&path).map_err(|e| anyhow!("cannot read '{}': {}", raw_path, e))
+    // Read with a hard cap so a file growing after the metadata
+    // check cannot exceed the limit.
+    use std::io::Read as _;
+    let mut buf = Vec::new();
+    std::fs::File::open(&path)
+        .and_then(|f| f.take(MAX_READ_BYTES + 1).read_to_end(&mut buf))
+        .map_err(|e| anyhow!("cannot read '{}': {}", raw_path, e))?;
+    if buf.len() as u64 > MAX_READ_BYTES {
+        return Err(anyhow!("file '{}' exceeds the read limit", raw_path));
+    }
+    String::from_utf8(buf).map_err(|_| anyhow!("file '{}' is not valid UTF-8", raw_path))
 }
 
 fn lua_value_to_json(value: LuaValue) -> Result<serde_json::Value> {
+    lua_value_to_json_depth(value, 0)
+}
+
+fn lua_value_to_json_depth(value: LuaValue, depth: usize) -> Result<serde_json::Value> {
+    // A cyclic or deeply nested return table must be a clean error,
+    // not a host stack overflow.
+    if depth > 64 {
+        return Err(anyhow!(
+            "Lua skill returned a table nested too deeply (or cyclic)"
+        ));
+    }
     match value {
         LuaValue::Nil => Ok(serde_json::Value::Null),
         LuaValue::Boolean(b) => Ok(serde_json::Value::Bool(b)),
@@ -575,7 +627,7 @@ fn lua_value_to_json(value: LuaValue) -> Result<serde_json::Value> {
                 let mut arr: Vec<(i64, serde_json::Value)> = Vec::new();
                 for (k, v) in keys {
                     if let LuaValue::Integer(i) = k {
-                        arr.push((i, lua_value_to_json(v)?));
+                        arr.push((i, lua_value_to_json_depth(v, depth + 1)?));
                     }
                 }
                 arr.sort_by_key(|(i, _)| *i);
@@ -594,7 +646,7 @@ fn lua_value_to_json(value: LuaValue) -> Result<serde_json::Value> {
                             ))
                         }
                     };
-                    map.insert(key, lua_value_to_json(v)?);
+                    map.insert(key, lua_value_to_json_depth(v, depth + 1)?);
                 }
                 Ok(serde_json::Value::Object(map))
             }

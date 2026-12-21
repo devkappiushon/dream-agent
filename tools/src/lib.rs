@@ -464,6 +464,25 @@ impl ToolRegistry {
             }
             Decision::Allow => {}
         }
+        // research_topic also writes a report file: Network approval
+        // alone must not grant that write.
+        if name == "research_topic" {
+            match permissions.check(Category::FilesystemWrite, &action) {
+                Decision::Allow => {}
+                Decision::NeedsApproval => {
+                    return ToolResult::approval_needed(
+                        "FilesystemWrite requires approval in supervised mode (research report)"
+                            .to_string(),
+                        Category::FilesystemWrite,
+                    )
+                }
+                Decision::Deny => {
+                    return ToolResult::denied(
+                        "FilesystemWrite is not allowed in the current mode/policy".to_string(),
+                    )
+                }
+            }
+        }
         match name {
             "fs_read" => Self::fs_read(args, ctx),
             "fs_write" => Self::fs_write(args, ctx),
@@ -551,7 +570,22 @@ impl ToolRegistry {
         let mut session = dream_browser::global_session()
             .lock()
             .expect("browser session lock");
-        match session.open(url) {
+        // file:// is allowed only for workspace-confined local pages.
+        let opened = if let Some(path) = url.strip_prefix("file://") {
+            match Self::resolve(ctx, path) {
+                Ok(p) => {
+                    let root = ctx
+                        .workspace_root
+                        .canonicalize()
+                        .unwrap_or_else(|_| ctx.workspace_root.clone());
+                    session.open_local_file(&p, &root).cloned()
+                }
+                Err(e) => Err(anyhow::anyhow!(e.to_string())),
+            }
+        } else {
+            session.open(url).cloned()
+        };
+        match opened {
             Ok(tab) => {
                 let out = format!(
                     "opened {} (driver: {}, title: {:?})",
@@ -646,14 +680,13 @@ impl ToolRegistry {
 
     fn browser_shot(args: &Value, ctx: &ToolContext) -> ToolResult {
         let out = match args.get("out").and_then(|v| v.as_str()) {
-            Some(p) => {
-                let path = PathBuf::from(p);
-                if path.is_absolute() {
-                    path
-                } else {
-                    ctx.workspace_root.join(p)
-                }
-            }
+            // A caller-supplied output path is confined to the
+            // workspace like every other file write; only the
+            // default data-dir path may live outside it.
+            Some(p) => match Self::resolve(ctx, p) {
+                Ok(path) => path,
+                Err(e) => return ToolResult::fail(e.to_string()),
+            },
             None => Self::shots_dir(ctx).join(format!(
                 "browser-{}.png",
                 std::time::SystemTime::now()
@@ -692,7 +725,21 @@ impl ToolRegistry {
         let mut session = dream_browser::global_session()
             .lock()
             .expect("browser session lock");
-        match session.test_url(url, &expects) {
+        let tested = if let Some(path) = url.strip_prefix("file://") {
+            match Self::resolve(ctx, path) {
+                Ok(p) => {
+                    let root = ctx
+                        .workspace_root
+                        .canonicalize()
+                        .unwrap_or_else(|_| ctx.workspace_root.clone());
+                    session.test_local_file(&p, &root, &expects)
+                }
+                Err(e) => Err(anyhow::anyhow!(e.to_string())),
+            }
+        } else {
+            session.test_url(url, &expects)
+        };
+        match tested {
             Ok(test) => {
                 let ok = test.passed;
                 let summary = test.summary();
@@ -811,14 +858,13 @@ impl ToolRegistry {
 
     fn computer_shot(args: &Value, ctx: &ToolContext) -> ToolResult {
         let out = match args.get("out").and_then(|v| v.as_str()) {
-            Some(p) => {
-                let path = PathBuf::from(p);
-                if path.is_absolute() {
-                    path
-                } else {
-                    ctx.workspace_root.join(p)
-                }
-            }
+            // A caller-supplied output path is confined to the
+            // workspace like every other file write; only the
+            // default data-dir path may live outside it.
+            Some(p) => match Self::resolve(ctx, p) {
+                Ok(path) => path,
+                Err(e) => return ToolResult::fail(e.to_string()),
+            },
             None => Self::shots_dir(ctx).join(format!(
                 "screen-{}.png",
                 std::time::SystemTime::now()
@@ -986,12 +1032,63 @@ impl ToolRegistry {
         Ok(normalize(&resolved))
     }
 
+    /// Read a regular file with a hard size cap (huge files must not
+    /// OOM the agent; FIFOs/devices must not block it forever).
+    fn read_capped(path: &Path, cap: u64) -> std::io::Result<String> {
+        use std::io::Read as _;
+        let meta = std::fs::metadata(path)?;
+        if !meta.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ));
+        }
+        if meta.len() > cap {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "file is larger than the {} MiB read limit",
+                    cap / 1024 / 1024
+                ),
+            ));
+        }
+        let mut buf = Vec::new();
+        std::fs::File::open(path)?
+            .take(cap + 1)
+            .read_to_end(&mut buf)?;
+        if buf.len() as u64 > cap {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "file grew past the read limit",
+            ));
+        }
+        String::from_utf8(buf).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "file is not valid UTF-8")
+        })
+    }
+
+    fn is_workspace_root(ctx: &ToolContext, path: &Path) -> bool {
+        let root = ctx
+            .workspace_root
+            .canonicalize()
+            .unwrap_or_else(|_| ctx.workspace_root.clone());
+        path.canonicalize().map(|c| c == root).unwrap_or(false)
+    }
+
+    fn unique_stamp() -> String {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        format!("{}-{}", nanos, std::process::id())
+    }
+
     fn fs_read(args: &Value, ctx: &ToolContext) -> ToolResult {
         let Some(path) = args.get("path").and_then(|v| v.as_str()) else {
             return ToolResult::fail("fs_read requires {\"path\": \"...\"}");
         };
         match Self::resolve(ctx, path) {
-            Ok(p) => match std::fs::read_to_string(&p) {
+            Ok(p) => match Self::read_capped(&p, 4 * 1024 * 1024) {
                 Ok(content) => ToolResult::ok(
                     content,
                     vec![Evidence::FileExists {
@@ -1026,7 +1123,10 @@ impl ToolRegistry {
                         // evidence and the Reviewer rejects the step.
                         if content.is_empty() {
                             ToolResult::ok(
-                                format!("wrote 0 bytes to {} (empty file — no creation evidence)", path),
+                                format!(
+                                    "wrote 0 bytes to {} (empty file — no creation evidence)",
+                                    path
+                                ),
                                 vec![],
                             )
                         } else {
@@ -1082,8 +1182,15 @@ impl ToolRegistry {
                 if let Some(parent) = p.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
-                let existing = std::fs::read_to_string(&p).unwrap_or_default();
-                match std::fs::write(&p, format!("{}{}", existing, content)) {
+                // Append in place: read+rewrite destroyed existing
+                // non-UTF8 content (unwrap_or_default) and raced.
+                use std::io::Write as _;
+                let appended = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&p)
+                    .and_then(|mut f| f.write_all(content.as_bytes()));
+                match appended {
                     Ok(()) => ToolResult::ok(
                         format!("appended {} bytes to {}", content.len(), path),
                         vec![Evidence::FileExists {
@@ -1098,7 +1205,8 @@ impl ToolRegistry {
     }
 
     fn copy_dir_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
-        Self::copy_dir_recursive_rooted(src, dest, src)
+        let root = src.canonicalize().unwrap_or_else(|_| src.to_path_buf());
+        Self::copy_dir_recursive_rooted(src, dest, &root)
     }
 
     /// Copy a directory tree, never following a symlink out of the
@@ -1143,6 +1251,17 @@ impl ToolRegistry {
                 if !src.exists() {
                     return ToolResult::fail(format!("no such file: {}", from));
                 }
+                if Self::is_workspace_root(ctx, &src) {
+                    return ToolResult::fail("refusing to move the workspace root itself");
+                }
+                if src.canonicalize().ok().as_deref() == dst.canonicalize().ok().as_deref()
+                    && dst.exists()
+                {
+                    return ToolResult::fail("source and destination are the same path");
+                }
+                if src.is_dir() && dst.starts_with(&src) {
+                    return ToolResult::fail("cannot move a directory into itself");
+                }
                 if let Some(parent) = dst.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
@@ -1171,6 +1290,19 @@ impl ToolRegistry {
             (Ok(src), Ok(dst)) => {
                 if !src.exists() {
                     return ToolResult::fail(format!("no such file: {}", from));
+                }
+                if Self::is_workspace_root(ctx, &src) {
+                    return ToolResult::fail("refusing to copy the workspace root itself");
+                }
+                // Copying a file onto itself truncates it; copying a
+                // directory into itself recurses until the disk fills.
+                if dst.exists()
+                    && src.canonicalize().ok().as_deref() == dst.canonicalize().ok().as_deref()
+                {
+                    return ToolResult::fail("source and destination are the same path");
+                }
+                if src.is_dir() && dst.starts_with(&src) {
+                    return ToolResult::fail("cannot copy a directory into itself");
                 }
                 if let Some(parent) = dst.parent() {
                     let _ = std::fs::create_dir_all(parent);
@@ -1207,6 +1339,9 @@ impl ToolRegistry {
         if !src.exists() {
             return ToolResult::fail(format!("no such file: {}", path));
         }
+        if Self::is_workspace_root(ctx, &src) {
+            return ToolResult::fail("refusing to delete the workspace root itself");
+        }
         let ckpt = match Self::checkpoint_before_change(ctx, &format!("before deleting {}", path)) {
             Ok(id) => id,
             Err(e) => {
@@ -1217,16 +1352,20 @@ impl ToolRegistry {
         if let Err(e) = std::fs::create_dir_all(&trash) {
             return ToolResult::fail(format!("cannot create trash dir: {}", e));
         }
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let name = format!(
+        // Unique name: second-resolution stamps let two same-named
+        // files deleted in one second overwrite each other in trash.
+        let mut name = format!(
             "{}-{}",
-            stamp,
+            Self::unique_stamp(),
             src.file_name().unwrap_or_default().to_string_lossy()
         );
-        let dest = trash.join(&name);
+        let mut dest = trash.join(&name);
+        let mut n = 0;
+        while dest.exists() {
+            n += 1;
+            name = format!("{}-{}", name, n);
+            dest = trash.join(&name);
+        }
         let moved = if src.is_dir() {
             Self::copy_dir_recursive(&src, &dest).and_then(|_| std::fs::remove_dir_all(&src))
         } else {
@@ -1252,10 +1391,23 @@ impl ToolRegistry {
             return ToolResult::fail("fs_restore requires {\"name\": \"...\", \"to\": \"...\"}");
         };
         // The trash name must be a bare file name — no `..` escapes.
-        if name.contains('/') || name.contains('\\') || name.contains("..") {
+        if name.is_empty()
+            || name == "."
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains("..")
+        {
             return ToolResult::fail("trash name must be a bare file name");
         }
         let src = Self::trash_dir(ctx).join(name);
+        // A symlink planted in the trash must not let restore read
+        // (and copy in) files from outside the workspace.
+        if std::fs::symlink_metadata(&src)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            return ToolResult::fail("trash entry is a symlink; refusing to restore it");
+        }
         if !src.exists() {
             return ToolResult::fail(format!("nothing in trash named {}", name));
         }
@@ -1369,6 +1521,9 @@ impl ToolRegistry {
         let Ok(list) = list else {
             return ToolResult::fail("unzip is not available on this machine");
         };
+        if !list.status.success() {
+            return ToolResult::fail("cannot list zip entries; refusing to extract blind");
+        }
         let listing = String::from_utf8_lossy(&list.stdout);
         for entry in listing.lines() {
             let entry = entry.trim_end_matches(['\r', '\n']);
@@ -1393,7 +1548,13 @@ impl ToolRegistry {
         let info = std::process::Command::new("unzip")
             .args(["-Z", &zp.to_string_lossy()])
             .output();
-        if let Ok(info) = info {
+        let Ok(info) = info else {
+            return ToolResult::fail("cannot inspect zip entries; refusing to extract blind");
+        };
+        if !info.status.success() {
+            return ToolResult::fail("cannot inspect zip entries; refusing to extract blind");
+        }
+        {
             let detail = String::from_utf8_lossy(&info.stdout);
             for line in detail.lines() {
                 let Some(perms) = line.split_whitespace().next() else {
@@ -1403,7 +1564,8 @@ impl ToolRegistry {
                     if matches!(kind, 'l' | 's' | 'p' | 'c' | 'b') {
                         return ToolResult::fail(format!(
                             "zip contains a non-regular entry (type '{}'), refusing to extract: {}",
-                            kind, line.trim()
+                            kind,
+                            line.trim()
                         ));
                     }
                 }
@@ -1446,19 +1608,20 @@ impl ToolRegistry {
         if !src.exists() {
             return ToolResult::fail(format!("no such file: {}", path));
         }
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
         let backups = ctx.workspace_root.join(".dream-agent").join("backups");
         if let Err(e) = std::fs::create_dir_all(&backups) {
             return ToolResult::fail(format!("cannot create backups dir: {}", e));
         }
-        let name = format!(
+        let mut name = format!(
             "{}-{}",
-            stamp,
+            Self::unique_stamp(),
             src.file_name().unwrap_or_default().to_string_lossy()
         );
+        let mut n = 0;
+        while backups.join(&name).exists() {
+            n += 1;
+            name = format!("{}-{}", name, n);
+        }
         match std::fs::copy(&src, backups.join(&name)) {
             Ok(_) => ToolResult::ok(
                 format!("backed up {} -> .dream-agent/backups/{}", path, name),
@@ -1664,6 +1827,18 @@ impl ToolRegistry {
     /// and `cargo --offline publish` are all refused.
     pub fn blocked_subcommand_reason(command: &str) -> Option<&'static str> {
         let (program, sub, _) = Self::parse_command_argv(command);
+        // `git -c alias.p=push p` (or `-c core.fsmonitor=...`) smuggles
+        // a blocked subcommand / command execution past the subcommand
+        // check. Config overrides have no legitimate terminal use here.
+        if program == "git"
+            && command
+                .split_whitespace()
+                .any(|t| t == "-c" || t.starts_with("--config-env") || t == "--exec-path")
+        {
+            return Some(
+                "git -c config overrides must not run in the terminal (alias/config smuggling)",
+            );
+        }
         let sub = sub.as_deref().unwrap_or("");
         match (program.as_str(), sub) {
             ("git", "push" | "pull" | "fetch" | "clone") => Some(
@@ -1671,6 +1846,12 @@ impl ToolRegistry {
             ),
             ("git", "commit") => Some(
                 "git commit must use the git_commit tool, which checkpoints first and rolls back on failure",
+            ),
+            ("npm" | "pnpm" | "yarn", "publish") => Some(
+                "package publishing is a hard boundary and must not run through the terminal tool",
+            ),
+            ("docker", "push") => Some(
+                "docker push publishes an image and must not run through the terminal tool",
             ),
             ("cargo", "publish" | "login" | "owner" | "yank") => Some(
                 "cargo publish/login/owner/yank publish to crates.io and must not run through the terminal tool",
@@ -1705,16 +1886,49 @@ impl ToolRegistry {
                 Ok(())
             });
         }
-        let child = cmd
-            .spawn()
-            .map_err(|e| format!("failed to spawn: {}", e))?;
+        let mut child = cmd.spawn().map_err(|e| format!("failed to spawn: {}", e))?;
         let pid = child.id();
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(secs),
-            child.wait_with_output(),
-        )
-        .await
-        {
+        // Drain both pipes with a cap (keep draining past it so the
+        // child never blocks): wait_with_output collected unbounded
+        // output before the caller's truncation, so a chatty command
+        // could OOM the agent.
+        async fn drain_capped<R: tokio::io::AsyncRead + Unpin>(mut pipe: R) -> Vec<u8> {
+            use tokio::io::AsyncReadExt as _;
+            const CAP: usize = 256 * 1024;
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                match pipe.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if buf.len() < CAP {
+                            let take = (CAP - buf.len()).min(n);
+                            buf.extend_from_slice(&chunk[..take]);
+                        }
+                    }
+                }
+            }
+            buf
+        }
+        let stdout_task = child.stdout.take().map(|p| tokio::spawn(drain_capped(p)));
+        let stderr_task = child.stderr.take().map(|p| tokio::spawn(drain_capped(p)));
+        let fut = async {
+            let status = child.wait().await?;
+            let stdout = match stdout_task {
+                Some(t) => t.await.unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let stderr = match stderr_task {
+                Some(t) => t.await.unwrap_or_default(),
+                None => Vec::new(),
+            };
+            Ok::<_, std::io::Error>(std::process::Output {
+                status,
+                stdout,
+                stderr,
+            })
+        };
+        match tokio::time::timeout(std::time::Duration::from_secs(secs), fut).await {
             Ok(Ok(out)) => Ok(out),
             Ok(Err(e)) => Err(format!("failed to wait for command: {}", e)),
             Err(_) => {
@@ -1773,7 +1987,14 @@ impl ToolRegistry {
         // inherit provider API keys or other secrets from the agent
         // process. Only the toolchain basics are passed through.
         cmd.env_clear();
-        for key in ["PATH", "HOME", "TERM", "TMPDIR", "CARGO_HOME", "RUSTUP_HOME"] {
+        for key in [
+            "PATH",
+            "HOME",
+            "TERM",
+            "TMPDIR",
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+        ] {
             if let Ok(v) = std::env::var(key) {
                 cmd.env(key, v);
             }
@@ -1796,15 +2017,12 @@ impl ToolRegistry {
                     text.push_str("\n[output truncated at 64 KiB]");
                 }
                 let code = out.status.code().unwrap_or(-1);
-                let mut evidence = vec![Evidence::CommandExit {
+                let evidence = vec![Evidence::CommandExit {
                     command: command.to_string(),
                     code,
                 }];
-                if code == 0 {
-                    evidence.push(Evidence::TestPassed {
-                        name: format!("terminal:{}", command),
-                    });
-                }
+                // Exit 0 is CommandExit evidence only — calling any
+                // successful command a passed test was false evidence.
                 ToolResult {
                     success: code == 0,
                     output: text,
@@ -1895,15 +2113,11 @@ impl ToolRegistry {
         let backend = sandbox.backend();
         match sandbox.run(program, &argv).await {
             Ok(r) => {
-                let mut evidence = vec![Evidence::CommandExit {
+                let evidence = vec![Evidence::CommandExit {
                     command: format!("[{}] {}", backend.name(), command),
                     code: r.exit_code.unwrap_or(-1),
                 }];
-                if r.success {
-                    evidence.push(Evidence::TestPassed {
-                        name: format!("sandbox:{}", command),
-                    });
-                }
+                // See terminal: exit 0 is not a passed test.
                 ToolResult {
                     success: r.success,
                     output: if r.stdout.is_empty() {
@@ -1932,8 +2146,33 @@ impl ToolRegistry {
             return ToolResult::fail("path escapes the workspace");
         };
         let mut cmd = TokioCommand::new("git");
-        cmd.args(["-C", &dir.to_string_lossy()]).args(argv);
+        // A hostile repo's .git/config must not turn a read-only git
+        // tool into command execution (fsmonitor, pager, external
+        // diff, protocol helpers, hooks). Scrub env like terminal.
+        cmd.args([
+            "-C",
+            &dir.to_string_lossy(),
+            "-c",
+            "core.fsmonitor=",
+            "-c",
+            "core.pager=cat",
+            "-c",
+            "protocol.ext.allow=never",
+            "-c",
+            "diff.external=",
+        ]);
+        if !matches!(argv.first(), Some(&"push") | Some(&"pull")) {
+            cmd.args(["-c", "core.hooksPath=/dev/null"]);
+        }
+        cmd.args(argv);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.env_clear();
+        for key in ["PATH", "HOME", "TERM", "TMPDIR", "SSH_AUTH_SOCK"] {
+            if let Ok(v) = std::env::var(key) {
+                cmd.env(key, v);
+            }
+        }
+        cmd.env("GIT_TERMINAL_PROMPT", "0");
         match Self::run_command_with_timeout(cmd, 15).await {
             Ok(out) => {
                 let text = String::from_utf8_lossy(&out.stdout).to_string();
@@ -2022,19 +2261,38 @@ impl ToolRegistry {
         if status.success && status.output.trim().is_empty() {
             return ToolResult::fail("nothing to commit (working tree clean)");
         }
+        // `git add -A` would stage secret files too. Refuse and let
+        // the user .gitignore / remove them first.
+        let secret_paths: Vec<String> = status
+            .output
+            .lines()
+            .filter_map(|l| l.get(3..))
+            .map(|p| p.trim().trim_matches('"').to_string())
+            .filter(|p| dream_checkpoints::is_secret_file(std::path::Path::new(p)))
+            .collect();
+        if !secret_paths.is_empty() {
+            return ToolResult::fail(format!(
+                "refusing to commit: secret-looking files would be staged: {} (add them to .gitignore first)",
+                secret_paths.join(", ")
+            ));
+        }
         let add = Self::git(args, ctx, &["add", "-A"]).await;
         if !add.success {
             return ToolResult::fail(format!("git add failed: {}", add.output));
         }
         let commit = Self::git(args, ctx, &["commit", "-m", message]).await;
         if !commit.success {
-            // Staging changed the index; roll back the working tree to
-            // the checkpoint so a failed commit leaves nothing half-done.
-            let _ = Self::restore_checkpoint(ctx, &ckpt);
-            return ToolResult::fail(format!(
-                "git commit failed (rolled back to checkpoint {}): {}",
-                ckpt, commit.output
-            ));
+            // Roll back only when a checkpoint actually exists, and
+            // report honestly whether it worked.
+            let note = if ckpt.is_empty() {
+                "no checkpoint was configured, so nothing was rolled back".to_string()
+            } else {
+                match Self::restore_checkpoint(ctx, &ckpt) {
+                    Ok(()) => format!("rolled back to checkpoint {ckpt}"),
+                    Err(e) => format!("rollback to checkpoint {ckpt} FAILED: {e}"),
+                }
+            };
+            return ToolResult::fail(format!("git commit failed ({note}): {}", commit.output));
         }
         let mut result = commit;
         result
@@ -2075,7 +2333,7 @@ impl ToolRegistry {
         push: bool,
     ) -> ToolResult {
         let action = if push { "git_push" } else { "git_pull" };
-        if !permissions.has_explicit_approval(action, Category::Publish) {
+        if !permissions.peek_explicit_approval(action, Category::Publish) {
             return match permissions.policy().mode {
                 dream_permissions::Mode::Supervised => ToolResult::approval_needed_action(
                     format!(
@@ -2091,7 +2349,21 @@ impl ToolRegistry {
                 )),
             };
         }
-        let _ = Self::checkpoint_before_change(ctx, &format!("before {}", action));
+        // Validate + checkpoint BEFORE consuming the one-shot
+        // approval, and fail if the checkpoint cannot be taken.
+        let path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+        if Self::resolve(ctx, path).is_err() {
+            return ToolResult::fail("path escapes the workspace");
+        }
+        if let Err(e) = Self::checkpoint_before_change(ctx, &format!("before {}", action)) {
+            return ToolResult::fail(format!(
+                "refusing to {} without a checkpoint: {}",
+                action, e
+            ));
+        }
+        if !permissions.has_explicit_approval(action, Category::Publish) {
+            return ToolResult::denied(format!("{} approval was consumed", action));
+        }
         if push {
             Self::git(args, ctx, &["push"]).await
         } else {
@@ -2109,7 +2381,7 @@ impl ToolRegistry {
         permissions: &mut PermissionEngine,
     ) -> ToolResult {
         let action = "git_pr";
-        if !permissions.has_explicit_approval(action, Category::Publish) {
+        if !permissions.peek_explicit_approval(action, Category::Publish) {
             return match permissions.policy().mode {
                 dream_permissions::Mode::Supervised => ToolResult::approval_needed_action(
                     format!(
@@ -2147,6 +2419,9 @@ impl ToolRegistry {
             return ToolResult::fail("path escapes the workspace");
         };
         let body = args.get("body").and_then(|v| v.as_str()).unwrap_or("");
+        if !permissions.has_explicit_approval(action, Category::Publish) {
+            return ToolResult::denied(format!("{} approval was consumed", action));
+        }
         let mut cmd = TokioCommand::new("gh");
         cmd.args(["pr", "create", "--title", title, "--body", body]);
         cmd.current_dir(&dir);
@@ -2284,6 +2559,19 @@ impl ToolRegistry {
                 "test_generate requires {\"file\": \"...\", \"function\": \"...\"}",
             );
         };
+        // The function name is interpolated into generated code.
+        let ident_ok = !function.is_empty()
+            && function
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_alphabetic() || c == '_')
+                .unwrap_or(false)
+            && function
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !ident_ok {
+            return ToolResult::fail(format!("invalid function name: {}", function));
+        }
         let Ok(src) = Self::resolve(ctx, file) else {
             return ToolResult::fail(format!("path escapes the workspace: {}", file));
         };
@@ -2327,7 +2615,16 @@ impl ToolRegistry {
         if let Some(parent) = dest.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        match std::fs::write(&dest, &content) {
+        // Never silently overwrite an existing test file.
+        let written = {
+            use std::io::Write as _;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&dest)
+                .and_then(|mut f| f.write_all(content.as_bytes()))
+        };
+        match written {
             Ok(()) => ToolResult::ok(
                 format!("generated test skeleton: {}", out_rel),
                 vec![Evidence::FileCreated { path: out_rel }],
@@ -2392,7 +2689,7 @@ impl ToolRegistry {
                 if passed > 0 || failed > 0 {
                     evidence.push(Evidence::TestSuite { passed, failed });
                 }
-                if r.success && failed == 0 {
+                if r.success && failed == 0 && passed > 0 {
                     evidence.push(Evidence::TestPassed {
                         name: format!("{} test suite", prog),
                     });
@@ -2525,6 +2822,12 @@ impl ToolRegistry {
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(format!("unsupported URL scheme: {}", parsed.scheme()));
         }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(format!(
+                "URLs with userinfo are not fetched (host {})",
+                parsed.host_str().unwrap_or("")
+            ));
+        }
         let Some(host) = parsed.host() else {
             return Err("URL has no host".to_string());
         };
@@ -2552,8 +2855,16 @@ impl ToolRegistry {
                     return Err(format!("refusing to fetch a non-public IP: {}", ip));
                 }
                 let seg = ip.segments();
-                // Unique-local fc00::/7 and link-local fe80::/10.
-                if (seg[0] & 0xfe00) == 0xfc00 || (seg[0] & 0xffc0) == 0xfe80 {
+                // Unique-local fc00::/7, link-local fe80::/10,
+                // multicast ff00::/8, documentation 2001:db8::/32,
+                // IPv4-mapped and NAT64-embedded addresses.
+                if (seg[0] & 0xfe00) == 0xfc00
+                    || (seg[0] & 0xffc0) == 0xfe80
+                    || (seg[0] & 0xff00) == 0xff00
+                    || (seg[0] == 0x2001 && seg[1] == 0x0db8)
+                    || ip.to_ipv4_mapped().is_some()
+                    || (seg[0] == 0x0064 && seg[1] == 0xff9b)
+                {
                     return Err(format!("refusing to fetch a non-public IP: {}", ip));
                 }
             }
@@ -2574,12 +2885,14 @@ impl ToolRegistry {
     /// host, scheme and domain allowlist are re-validated on every
     /// hop. An allowlisted domain can no longer 302 to
     /// `http://169.254.169.254/` or `http://127.0.0.1:8080/`.
-    fn fetch_with_redirects(start: &str, allowed_domains: &[String]) -> Result<(u16, String), String> {
+    fn fetch_with_redirects(
+        start: &str,
+        allowed_domains: &[String],
+    ) -> Result<(u16, String), String> {
         let agent = dream_http::agent_for_no_redirects(start, 10);
         let mut current = start.to_string();
         for _ in 0..=5 {
-            let parsed =
-                url::Url::parse(&current).map_err(|e| format!("invalid URL: {}", e))?;
+            let parsed = url::Url::parse(&current).map_err(|e| format!("invalid URL: {}", e))?;
             Self::check_fetch_url(&parsed)?;
             let host = parsed.host_str().unwrap_or("").to_string();
             if !allowed_domains.iter().any(|d| d == &host) {
@@ -2591,7 +2904,17 @@ impl ToolRegistry {
             match agent.get(&current).call() {
                 Ok(resp) => {
                     let status = resp.status();
-                    let body = resp.into_string().map_err(|e| e.to_string())?;
+                    // Cap the body before it is truncated for display.
+                    use std::io::Read as _;
+                    let mut buf = Vec::new();
+                    resp.into_reader()
+                        .take(1024 * 1024 + 1)
+                        .read_to_end(&mut buf)
+                        .map_err(|e| e.to_string())?;
+                    if buf.len() > 1024 * 1024 {
+                        return Err("response exceeds the 1 MiB fetch limit".to_string());
+                    }
+                    let body = String::from_utf8_lossy(&buf).to_string();
                     return Ok((status, body));
                 }
                 Err(ureq::Error::Status(301 | 302 | 303 | 307 | 308, resp)) => {
@@ -2709,7 +3032,14 @@ pub fn redact_secrets(text: &str) -> String {
         "xoxs-",
     ];
     const SENSITIVE_KEYS: &[&str] = &[
-        "password", "passwd", "secret", "token", "api_key", "apikey", "auth", "credential",
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "api_key",
+        "apikey",
+        "auth",
+        "credential",
     ];
     let mut out = String::with_capacity(text.len());
     let mut in_pem = false;
@@ -2727,21 +3057,52 @@ pub fn redact_secrets(text: &str) -> String {
             continue;
         }
         let mut first = true;
+        // `--password hunter2`, `"password": "hunter2"`,
+        // `Authorization: Bearer <token>`: the secret is the *next*
+        // token after a sensitive key / Bearer marker.
+        let mut mask_next = false;
         for token in line.split_whitespace() {
             if !first {
                 out.push(' ');
             }
             first = false;
-            let masked = PREFIXES.iter().any(|p| token.starts_with(p))
+            let lower = token.to_ascii_lowercase();
+            let key_part = lower
+                .trim_matches(|c: char| matches!(c, '"' | '\'' | '-' | '{' | '}' | ','))
+                .trim_end_matches(':');
+            let is_sensitive_key = SENSITIVE_KEYS.iter().any(|s| key_part.contains(s));
+            // URL userinfo: scheme://user:pass@host
+            let url_masked = if let Some((scheme, rest)) = token.split_once("://") {
+                if let Some((userinfo, host)) = rest.split_once('@') {
+                    if userinfo.contains(':') {
+                        Some(format!("{scheme}://<redacted>@{host}"))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let masked = mask_next
+                || PREFIXES.iter().any(|p| token.contains(p))
                 || (token.len() >= 32 && token.chars().all(|c| c.is_ascii_hexdigit()))
-                || token.split_once('=').map(|(k, _)| {
-                    let k = k
-                        .trim_matches(|c: char| matches!(c, '"' | '\'' | '-'))
-                        .to_ascii_lowercase();
-                    SENSITIVE_KEYS.iter().any(|s| k.contains(s))
-                }).unwrap_or(false);
+                || token
+                    .split_once('=')
+                    .map(|(k, _)| {
+                        let k = k
+                            .trim_matches(|c: char| matches!(c, '"' | '\'' | '-'))
+                            .to_ascii_lowercase();
+                        SENSITIVE_KEYS.iter().any(|s| k.contains(s))
+                    })
+                    .unwrap_or(false);
+            mask_next = key_part == "bearer"
+                || (is_sensitive_key && (token.ends_with(':') || !token.contains('=')));
             if masked {
                 out.push_str("<redacted>");
+            } else if let Some(u) = url_masked {
+                out.push_str(&u);
             } else {
                 out.push_str(token);
             }
@@ -2773,8 +3134,15 @@ pub mod calc {
     //! Tiny recursive-descent arithmetic parser. No `eval`, no shell.
 
     pub fn evaluate(input: &str) -> Result<f64, String> {
+        if input.len() > 4096 {
+            return Err("expression too long".to_string());
+        }
         let tokens = tokenize(input)?;
-        let mut p = Parser { tokens, pos: 0 };
+        let mut p = Parser {
+            tokens,
+            pos: 0,
+            depth: 0,
+        };
         let v = p.expr()?;
         if p.pos != p.tokens.len() {
             return Err("unexpected trailing input".to_string());
@@ -2851,6 +3219,7 @@ pub mod calc {
     struct Parser {
         tokens: Vec<Tok>,
         pos: usize,
+        depth: usize,
     }
 
     impl Parser {
@@ -2903,7 +3272,13 @@ pub mod calc {
             Ok(v)
         }
         fn factor(&mut self) -> Result<f64, String> {
-            match self.next() {
+            // Deep nesting must be an error, not a stack overflow.
+            self.depth += 1;
+            if self.depth > 100 {
+                self.depth -= 1;
+                return Err("expression nested too deeply".to_string());
+            }
+            let r = match self.next() {
                 Some(Tok::Num(n)) => Ok(n),
                 Some(Tok::LParen) => {
                     let v = self.expr()?;
@@ -2914,7 +3289,9 @@ pub mod calc {
                 }
                 Some(Tok::Minus) => Ok(-self.factor()?),
                 _ => Err("expected a number or '('".to_string()),
-            }
+            };
+            self.depth -= 1;
+            r
         }
     }
 }
@@ -3713,7 +4090,10 @@ mod tests {
                 .allow_domain("127.0.0.1")
                 .allow_domain("169.254.169.254"),
         );
-        for url in ["https://127.0.0.1:8080/v1/x", "http://169.254.169.254/latest/meta-data/"] {
+        for url in [
+            "https://127.0.0.1:8080/v1/x",
+            "http://169.254.169.254/latest/meta-data/",
+        ] {
             let r = ToolRegistry::execute("web_fetch", &json!({"url": url}), &ctx, &mut p2).await;
             assert!(!r.success, "{}: {}", url, r.output);
             assert!(r.output.contains("non-public"), "{}: {}", url, r.output);
@@ -3725,7 +4105,7 @@ mod tests {
         // M6, pure-function level.
         let spoof = url::Url::parse("https://example.com:443@evil.com/").unwrap();
         assert_eq!(spoof.host_str(), Some("evil.com"));
-        assert!(ToolRegistry::check_fetch_url(&spoof).is_ok());
+        assert!(ToolRegistry::check_fetch_url(&spoof).is_err());
         for bad in [
             "http://127.0.0.1/",
             "http://10.0.0.5/",
@@ -3805,10 +4185,9 @@ mod tests {
         .await;
         assert!(r.success, "{}", r.output);
         assert!(
-            r.evidence.iter().any(|e| matches!(
-                e,
-                Evidence::FileCreated { .. }
-            )),
+            r.evidence
+                .iter()
+                .any(|e| matches!(e, Evidence::FileCreated { .. })),
             "{:?}",
             r.evidence
         );
@@ -3829,7 +4208,12 @@ mod tests {
             )
             .await;
             assert!(!r.success, "{}: {}", bad, r.output);
-            assert!(r.output.contains("invalid branch name"), "{}: {}", bad, r.output);
+            assert!(
+                r.output.contains("invalid branch name"),
+                "{}: {}",
+                bad,
+                r.output
+            );
         }
     }
 
@@ -3843,7 +4227,11 @@ mod tests {
             for &b in data {
                 crc ^= b as u32;
                 for _ in 0..8 {
-                    crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+                    crc = if crc & 1 != 0 {
+                        (crc >> 1) ^ 0xEDB8_8320
+                    } else {
+                        crc >> 1
+                    };
                 }
             }
             !crc

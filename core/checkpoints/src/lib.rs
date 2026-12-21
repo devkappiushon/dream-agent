@@ -60,7 +60,10 @@ pub fn is_secret_file(path: &Path) -> bool {
     if name.is_empty() {
         return false;
     }
-    if name == ".env" || name == ".netrc" {
+    if matches!(
+        name.as_str(),
+        ".env" | ".netrc" | ".npmrc" | ".pypirc" | "auth.json" | "token.json" | "kubeconfig"
+    ) {
         return true;
     }
     if name.starts_with(".env.") {
@@ -71,10 +74,15 @@ pub fn is_secret_file(path: &Path) -> bool {
         || name.ends_with(".p12")
         || name.ends_with(".pfx")
         || name.ends_with(".kdbx")
+        || name.ends_with(".keystore")
     {
         return true;
     }
-    if name.starts_with("id_rsa") || name.starts_with("id_ed25519") {
+    if name.starts_with("id_rsa")
+        || name.starts_with("id_ed25519")
+        || name.starts_with("id_ecdsa")
+        || name.starts_with("id_dsa")
+    {
         return true;
     }
     name.contains("credentials") || name.contains("secret")
@@ -160,7 +168,9 @@ pub fn validate_checkpoint_id(id: &str) -> Result<()> {
         || nanos.is_empty()
         || !nanos.bytes().all(|b| b.is_ascii_digit())
         || pid.is_empty()
-        || !pid.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || !pid
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     {
         return Err(anyhow!("invalid checkpoint id: {id}"));
     }
@@ -179,11 +189,10 @@ pub fn validate_rel_path(rel: &str) -> Result<()> {
     if path.is_absolute() {
         return Err(anyhow!("invalid checkpoint rel_path: absolute: {rel}"));
     }
-    if path
-        .components()
-        .any(|c| matches!(c, Component::ParentDir))
-    {
-        return Err(anyhow!("invalid checkpoint rel_path: escapes workspace: {rel}"));
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(anyhow!(
+            "invalid checkpoint rel_path: escapes workspace: {rel}"
+        ));
     }
     Ok(())
 }
@@ -220,8 +229,8 @@ pub struct CollectedFiles {
 /// directory cannot create a traversal cycle.
 pub fn collect_files_with_report(workspace: &Path) -> CollectedFiles {
     let mut out = CollectedFiles::default();
-    let workspace_canonical = fs::canonicalize(workspace)
-        .unwrap_or_else(|_| workspace.to_path_buf());
+    let workspace_canonical =
+        fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
     let mut visited: HashSet<PathBuf> = HashSet::new();
     visited.insert(workspace_canonical.clone());
     let mut stack = vec![workspace.to_path_buf()];
@@ -256,7 +265,9 @@ pub fn collect_files_with_report(workspace: &Path) -> CollectedFiles {
                         stack.push(p);
                     }
                 } else if canonical.is_file() {
-                    if is_secret_file(&p) {
+                    // Check the target name too: an innocent link name
+                    // must not smuggle a secret file into the snapshot.
+                    if is_secret_file(&p) || is_secret_file(&canonical) {
                         out.skipped_secrets.push(rel_str);
                     } else {
                         out.files.push(p);
@@ -324,8 +335,26 @@ impl CheckpointStore {
         label: &str,
         session_id: Option<&str>,
     ) -> Result<Checkpoint> {
-        let id = new_id();
-        let ckpt_dir = self.dir.join(&id);
+        if !workspace.is_dir() {
+            return Err(anyhow!(
+                "workspace {} is not a directory; refusing an empty checkpoint",
+                workspace.display()
+            ));
+        }
+        // create_dir (not create_dir_all) so an id collision can
+        // never merge into / overwrite an existing checkpoint.
+        let mut id = new_id();
+        let mut ckpt_dir = self.dir.join(&id);
+        for _ in 0..16 {
+            match fs::create_dir(&ckpt_dir) {
+                Ok(()) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    id = new_id();
+                    ckpt_dir = self.dir.join(&id);
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
         let files_dir = ckpt_dir.join("files");
         fs::create_dir_all(&files_dir)?;
         let mut files = Vec::new();
@@ -393,6 +422,15 @@ impl CheckpointStore {
         if !dir.exists() {
             return Err(anyhow!("no checkpoint with id {}", id));
         }
+        if fs::symlink_metadata(&dir)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            return Err(anyhow!(
+                "checkpoint {} is a symlink; refusing to delete through it",
+                id
+            ));
+        }
         fs::remove_dir_all(dir)?;
         Ok(())
     }
@@ -410,6 +448,70 @@ impl CheckpointStore {
             validate_rel_path(&f.rel_path)?;
         }
         let files_dir = self.dir.join(id).join("files");
+        // Pre-validate EVERYTHING before mutating the workspace: a
+        // corrupt/missing checkpoint file, a symlinked destination
+        // parent, or a directory where a file belongs must abort
+        // with the workspace untouched — not after newer files have
+        // already been deleted.
+        let mut preloaded: Vec<Vec<u8>> = Vec::with_capacity(ckpt.files.len());
+        for f in &ckpt.files {
+            let src = files_dir.join(&f.rel_path);
+            if let Ok(md) = fs::symlink_metadata(&src) {
+                if md.file_type().is_symlink() || !md.is_file() {
+                    return Err(anyhow!(
+                        "checkpoint {} is corrupt: {} is not a regular file",
+                        id,
+                        f.rel_path
+                    ));
+                }
+            }
+            let bytes = fs::read(&src)
+                .with_context(|| format!("checkpoint file missing: {}", f.rel_path))?;
+            if bytes.len() as u64 != f.size || checksum(&bytes) != f.checksum {
+                return Err(anyhow!(
+                    "checkpoint {} is corrupt: {} checksum mismatch",
+                    id,
+                    f.rel_path
+                ));
+            }
+            // Destination parents must not be symlinks (a planted
+            // `sub -> /outside` would redirect the write out).
+            let mut cur = workspace.to_path_buf();
+            let rel = Path::new(&f.rel_path);
+            if let Some(parent) = rel.parent() {
+                for comp in parent.components() {
+                    cur.push(comp.as_os_str());
+                    if let Ok(md) = fs::symlink_metadata(&cur) {
+                        if md.file_type().is_symlink() {
+                            return Err(anyhow!(
+                                "refusing to restore {}: parent {} is a symlink",
+                                f.rel_path,
+                                cur.display()
+                            ));
+                        }
+                        if !md.is_dir() {
+                            return Err(anyhow!(
+                                "refusing to restore {}: parent {} is not a directory",
+                                f.rel_path,
+                                cur.display()
+                            ));
+                        }
+                    }
+                }
+            }
+            let dest = workspace.join(&f.rel_path);
+            if dest.is_dir()
+                && !fs::symlink_metadata(&dest)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(false)
+            {
+                return Err(anyhow!(
+                    "refusing to restore {}: a directory is in the way",
+                    f.rel_path
+                ));
+            }
+            preloaded.push(bytes);
+        }
         // Remove files created after the checkpoint (anything in the
         // workspace that is not in the snapshot and not skipped).
         let mut removed = 0usize;
@@ -425,28 +527,7 @@ impl CheckpointStore {
         }
         // Write snapshotted files back, verifying checksums.
         let mut restored = 0usize;
-        for f in &ckpt.files {
-            let src = files_dir.join(&f.rel_path);
-            // A tampered checkpoint must not smuggle in a symlink
-            // pointing outside the checkpoint dir.
-            if let Ok(md) = fs::symlink_metadata(&src) {
-                if md.file_type().is_symlink() {
-                    return Err(anyhow!(
-                        "checkpoint {} is corrupt: {} is a symlink",
-                        id,
-                        f.rel_path
-                    ));
-                }
-            }
-            let bytes = fs::read(&src)
-                .with_context(|| format!("checkpoint file missing: {}", f.rel_path))?;
-            if checksum(&bytes) != f.checksum {
-                return Err(anyhow!(
-                    "checkpoint {} is corrupt: {} checksum mismatch",
-                    id,
-                    f.rel_path
-                ));
-            }
+        for (f, bytes) in ckpt.files.iter().zip(preloaded.iter()) {
             let dest = workspace.join(&f.rel_path);
             // Never write through a symlink at the destination: a
             // link planted in the workspace could redirect the write
@@ -459,7 +540,7 @@ impl CheckpointStore {
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent)?;
             }
-            fs::write(&dest, &bytes)?;
+            fs::write(&dest, bytes)?;
             restored += 1;
         }
         // Remove directories left empty by the removal above.
@@ -672,7 +753,9 @@ mod tests {
         assert!(!ckpt_files.join("link.txt").exists());
         // No copy of the outside contents anywhere in the checkpoint.
         let manifest = fs::read_to_string(
-            data.join("checkpoints").join(&ckpt.id).join("manifest.json"),
+            data.join("checkpoints")
+                .join(&ckpt.id)
+                .join("manifest.json"),
         )
         .unwrap();
         assert!(!manifest.contains("TOP-SECRET-OUTSIDE"));
@@ -687,9 +770,13 @@ mod tests {
         let ckpt = store.create(&ws, "x", None).unwrap();
         assert_eq!(ckpt.files.len(), 2);
         assert!(ckpt.skipped_symlinks.is_empty());
-        let stored =
-            fs::read_to_string(data.join("checkpoints").join(&ckpt.id).join("files").join("alias.txt"))
-                .unwrap();
+        let stored = fs::read_to_string(
+            data.join("checkpoints")
+                .join(&ckpt.id)
+                .join("files")
+                .join("alias.txt"),
+        )
+        .unwrap();
         assert_eq!(stored, "inside");
     }
 
@@ -746,14 +833,22 @@ mod tests {
         assert_eq!(ckpt.files[0].rel_path, "keep.txt");
         assert_eq!(ckpt.skipped_secrets.len(), secrets.len());
         for name in secrets {
-            assert!(ckpt.skipped_secrets.contains(&name.to_string()), "{name} not recorded");
+            assert!(
+                ckpt.skipped_secrets.contains(&name.to_string()),
+                "{name} not recorded"
+            );
         }
         let ckpt_files = data.join("checkpoints").join(&ckpt.id).join("files");
         for name in secrets {
-            assert!(!ckpt_files.join(name).exists(), "{name} copied into checkpoint");
+            assert!(
+                !ckpt_files.join(name).exists(),
+                "{name} copied into checkpoint"
+            );
         }
         let manifest = fs::read_to_string(
-            data.join("checkpoints").join(&ckpt.id).join("manifest.json"),
+            data.join("checkpoints")
+                .join(&ckpt.id)
+                .join("manifest.json"),
         )
         .unwrap();
         assert!(!manifest.contains("SECRET-CONTENT"));
@@ -815,7 +910,10 @@ mod tests {
         store.restore(&ws, &ckpt.id).unwrap();
         assert_eq!(fs::read_to_string(&outside).unwrap(), "OUTSIDE-ORIGINAL");
         // The destination is now a regular file with restored content.
-        assert!(!fs::symlink_metadata(ws.join("a.txt")).unwrap().file_type().is_symlink());
+        assert!(!fs::symlink_metadata(ws.join("a.txt"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert_eq!(fs::read_to_string(ws.join("a.txt")).unwrap(), "good");
     }
 

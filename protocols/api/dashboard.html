@@ -141,7 +141,8 @@ async function api(path, opts={}) {
   if (!res.ok) throw new Error((body && body.error) || ('HTTP ' + res.status));
   return body;
 }
-function esc(s){ return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function esc(s){ return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function escJs(s){ return encodeURIComponent(String(s ?? '')).replace(/'/g, '%27'); }
 function showErr(el, e){ el.innerHTML = '<span class="err">Error: ' + esc(e.message) + '</span>'; }
 
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => {
@@ -219,7 +220,7 @@ async function loadSkills(){
   try {
     const list = await api('/v1/skills');
     $('skills-list').innerHTML = list.length ? '<table><tr><th>Name</th><th>Version</th><th>Description</th><th></th></tr>' +
-      list.map(s => '<tr><td><b>' + esc(s.name) + '</b></td><td>' + esc(s.version) + '</td><td>' + esc(s.description || '') + '</td><td><button class="small" onclick="runSkill(\'' + esc(s.name) + '\')">Run</button> <button class="small" onclick="testSkill(\'' + esc(s.name) + '\')">Test</button></td></tr>').join('') + '</table>'
+      list.map(s => '<tr><td><b>' + esc(s.name) + '</b></td><td>' + esc(s.version) + '</td><td>' + esc(s.description || '') + '</td><td><button class="small" onclick="runSkill(decodeURIComponent(\'' + escJs(s.name) + '\'))">Run</button> <button class="small" onclick="testSkill(decodeURIComponent(\'' + escJs(s.name) + '\'))">Test</button></td></tr>').join('') + '</table>'
       : '<span class="muted">No skills installed. Install one with <code>dream skill install &lt;file.lua&gt;</code>.</span>';
   } catch(e){ showErr($('skills-list'), e); }
 }
@@ -277,7 +278,7 @@ async function loadWorkflows(){
   try {
     const list = await api('/v1/workflows');
     $('wf-list').innerHTML = list.length ? '<table><tr><th>Name</th><th>Path</th><th></th></tr>' +
-      list.map(w => '<tr><td><b>' + esc(w.name) + '</b></td><td>' + esc(w.path) + '</td><td><button class="small" onclick="wfRun(\'' + esc(w.path) + '\')">Run</button> <button class="small" onclick="wfValidate(\'' + esc(w.path) + '\')">Validate</button></td></tr>').join('') + '</table>'
+      list.map(w => '<tr><td><b>' + esc(w.name) + '</b></td><td>' + esc(w.path) + '</td><td><button class="small" onclick="wfRun(decodeURIComponent(\'' + escJs(w.path) + '\'))">Run</button> <button class="small" onclick="wfValidate(decodeURIComponent(\'' + escJs(w.path) + '\'))">Validate</button></td></tr>').join('') + '</table>'
       : '<span class="muted">No workflows found.</span>';
   } catch(e){ showErr($('wf-list'), e); }
 }

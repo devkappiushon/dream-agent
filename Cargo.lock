@@ -601,14 +601,14 @@ dependencies = [
 
 [[package]]
 name = "dream-agents"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "dream-analysis"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -617,7 +617,7 @@ dependencies = [
 
 [[package]]
 name = "dream-api"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -646,7 +646,7 @@ dependencies = [
 
 [[package]]
 name = "dream-benchmarks"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "dream-agents",
@@ -668,7 +668,7 @@ dependencies = [
 
 [[package]]
 name = "dream-browser"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "dream-http",
@@ -679,7 +679,7 @@ dependencies = [
 
 [[package]]
 name = "dream-checkpoints"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -688,7 +688,7 @@ dependencies = [
 
 [[package]]
 name = "dream-cli"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -731,7 +731,7 @@ dependencies = [
 
 [[package]]
 name = "dream-computer"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -739,7 +739,7 @@ dependencies = [
 
 [[package]]
 name = "dream-creative"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "dream-memory",
@@ -750,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "dream-cron"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -759,7 +759,7 @@ dependencies = [
 
 [[package]]
 name = "dream-doctor"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "dream-sandbox",
@@ -768,7 +768,7 @@ dependencies = [
 
 [[package]]
 name = "dream-events"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -776,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "dream-http"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "rustls",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "dream-lua"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "dream-tools",
@@ -800,7 +800,7 @@ dependencies = [
 
 [[package]]
 name = "dream-mcp"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "dream-http",
@@ -813,7 +813,7 @@ dependencies = [
 
 [[package]]
 name = "dream-memory"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "dream-http",
@@ -824,7 +824,7 @@ dependencies = [
 
 [[package]]
 name = "dream-monitor"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "dream-events",
@@ -836,7 +836,7 @@ dependencies = [
 
 [[package]]
 name = "dream-orchestrator"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "dream-agents",
@@ -848,14 +848,14 @@ dependencies = [
 
 [[package]]
 name = "dream-permissions"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "dream-plugin-sdk"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "dream-lua",
@@ -867,7 +867,7 @@ dependencies = [
 
 [[package]]
 name = "dream-providers"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "dream-http",
@@ -878,7 +878,7 @@ dependencies = [
 
 [[package]]
 name = "dream-reasoning"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -887,7 +887,7 @@ dependencies = [
 
 [[package]]
 name = "dream-remote"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "dream-http",
@@ -897,7 +897,7 @@ dependencies = [
 
 [[package]]
 name = "dream-research"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "dream-http",
@@ -909,7 +909,7 @@ dependencies = [
 
 [[package]]
 name = "dream-runtime"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "dream-checkpoints",
@@ -929,7 +929,7 @@ dependencies = [
 
 [[package]]
 name = "dream-sandbox"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "libc",
@@ -939,14 +939,14 @@ dependencies = [
 
 [[package]]
 name = "dream-scheduler"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "dream-sessions"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "rusqlite",
@@ -955,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "dream-skills"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "dream-lua",
@@ -965,7 +965,7 @@ dependencies = [
 
 [[package]]
 name = "dream-tools"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "dream-browser",
@@ -985,7 +985,7 @@ dependencies = [
 
 [[package]]
 name = "dream-vision"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "dream-http",
@@ -995,7 +995,7 @@ dependencies = [
 
 [[package]]
 name = "dream-voice"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -1004,7 +1004,7 @@ dependencies = [
 
 [[package]]
 name = "dream-wasm"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -1013,7 +1013,7 @@ dependencies = [
 
 [[package]]
 name = "dream-workflows"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "dream-checkpoints",

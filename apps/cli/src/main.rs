@@ -56,8 +56,8 @@ use std::sync::Arc;
 #[derive(Parser)]
 #[command(
     name = "dream",
-    version = "1.0.0",
-    about = "Dream Agent — autonomous AI operating system (1.0.0: Public Release)"
+    version = "1.0.1",
+    about = "Dream Agent — autonomous AI operating system (1.0.1: Public Release)"
 )]
 struct Cli {
     /// Execution mode: observe | supervised | autonomous
@@ -897,24 +897,49 @@ impl Approver for StdinApprover {
             );
             return false;
         }
+        // Strip control characters: the action text is model-written
+        // and must not spoof prompt text with ANSI escapes/newlines.
+        let safe_action: String = action
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
         print!(
             "\n[approval] {:?} — {} \nApprove this action? [y/N] ",
-            category, action
+            category, safe_action
         );
         let _ = std::io::stdout().flush();
-        // Read on a thread so the prompt cannot block forever: if no
-        // answer arrives within the timeout the action is denied.
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            let _ = std::io::stdin().read_line(&mut line);
-            let _ = tx.send(line);
+        // One process-wide stdin reader thread: spawning a reader per
+        // prompt left stale threads blocked on stdin that could
+        // consume the answer meant for the next prompt. Lines typed
+        // after a timeout are drained before the next prompt so a
+        // late "y" cannot approve a different action.
+        static RX: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Receiver<String>>> =
+            std::sync::OnceLock::new();
+        let rx = RX.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || loop {
+                let mut line = String::new();
+                match std::io::stdin().read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if tx.send(line).is_err() {
+                            break;
+                        }
+                    }
+                }
+            });
+            std::sync::Mutex::new(rx)
         });
+        let rx = rx.lock().expect("approval reader lock");
+        while rx.try_recv().is_ok() {} // drain stale answers
         let timeout = Self::timeout();
         match rx.recv_timeout(timeout) {
             Ok(line) => matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"),
             Err(_) => {
-                eprintln!("\n[approval] no answer within {}s — denied.", timeout.as_secs());
+                eprintln!(
+                    "\n[approval] no answer within {}s — denied.",
+                    timeout.as_secs()
+                );
                 false
             }
         }
@@ -1033,12 +1058,19 @@ async fn main() -> Result<()> {
     if config.mode.is_empty() {
         config.mode = default_mode();
     }
-    let mode = cli
-        .mode
-        .as_deref()
-        .and_then(Mode::parse)
-        .or_else(|| Mode::parse(&config.mode))
-        .unwrap_or(Mode::Supervised);
+    // A typo'd mode must never silently fall back (e.g. intending
+    // --mode observe and getting the config's autonomous).
+    let mode = match &cli.mode {
+        Some(m) => Mode::parse(m).ok_or_else(|| {
+            anyhow::anyhow!("invalid --mode '{m}' (expected observe, supervised or autonomous)")
+        })?,
+        None => Mode::parse(&config.mode).ok_or_else(|| {
+            anyhow::anyhow!(
+                "invalid mode '{}' in config (expected observe, supervised or autonomous)",
+                config.mode
+            )
+        })?,
+    };
 
     match cli.command {
         Commands::Run {
@@ -1054,7 +1086,7 @@ async fn main() -> Result<()> {
             let preferred = provider.as_deref().or(config.default_provider.as_deref());
             let providers = build_providers(preferred);
             println!(
-                "Dream Agent 1.0.0 — mode: {} — workspace: {}",
+                "Dream Agent 1.0.1 — mode: {} — workspace: {}",
                 mode.as_str(),
                 ws.display()
             );
@@ -1121,14 +1153,17 @@ async fn main() -> Result<()> {
                 runtime.lab().success_rate() * 100.0,
                 runtime.lab().len()
             );
+            // Honest exit code for scripts/CI.
+            if report.status != dream_runtime::RunStatus::Completed {
+                std::process::exit(1);
+            }
         }
         Commands::Plan { goal } => {
             let ws = config
                 .workspace_root
                 .clone()
                 .unwrap_or_else(|| std::env::current_dir().unwrap());
-            let runtime =
-                build_runtime(mode, ws, data_dir, &config, build_providers(None), false)?;
+            let runtime = build_runtime(mode, ws, data_dir, &config, build_providers(None), false)?;
             let plan = runtime.plan_only(&goal);
             println!("{}", plan.to_json());
         }
@@ -1150,8 +1185,9 @@ async fn main() -> Result<()> {
                 print!("you> ");
                 let _ = std::io::stdout().flush();
                 let mut line = String::new();
-                if std::io::stdin().read_line(&mut line).is_err() {
-                    break;
+                match std::io::stdin().read_line(&mut line) {
+                    Ok(0) | Err(_) => break, // EOF: do not busy-loop
+                    Ok(_) => {}
                 }
                 let line = line.trim();
                 if line.is_empty() {
@@ -1854,11 +1890,18 @@ async fn main() -> Result<()> {
                 // can reach this server (e.g. `dream remote run`).
                 // Refuse to start unauthenticated unless the operator
                 // explicitly accepts the risk.
-                if std::env::var("DREAM_API_TOKEN").is_err() && !i_understand_the_risk {
+                if std::env::var("DREAM_API_TOKEN")
+                    .map(|t| t.trim().is_empty())
+                    .unwrap_or(true)
+                    && !i_understand_the_risk
+                {
                     anyhow::bail!("Refusing to start: --expose would bind the API to 0.0.0.0:8080 with no authentication (DREAM_API_TOKEN is not set). Set DREAM_API_TOKEN and retry, or pass --i-understand-the-risk to expose the API unauthenticated.");
                 }
                 println!("⚠  --expose: the API will listen on 0.0.0.0:8080 — reachable from your whole network.");
-                if std::env::var("DREAM_API_TOKEN").is_ok() {
+                if std::env::var("DREAM_API_TOKEN")
+                    .map(|t| !t.trim().is_empty())
+                    .unwrap_or(false)
+                {
                     println!("⚠  Token auth is ON (DREAM_API_TOKEN): remote callers need the Bearer token.");
                 } else {
                     println!("⚠  WARNING: --i-understand-the-risk passed — the exposed API is unauthenticated. Anyone on your network can run goals on this machine.");
@@ -1871,12 +1914,15 @@ async fn main() -> Result<()> {
                 "Dream Agent API on http://{} — dashboard at http://{} (GET /health, GET /v1/status, POST /v1/plan, POST /v1/run, GET /v1/tools, GET /v1/skills, GET /v1/monitor, GET /mcp/sse)",
                 addr, addr
             );
-            if std::env::var("DREAM_API_TOKEN").is_ok() {
+            if std::env::var("DREAM_API_TOKEN")
+                .map(|t| !t.trim().is_empty())
+                .unwrap_or(false)
+            {
                 println!("Token auth is ON (DREAM_API_TOKEN): /v1/* and /mcp/* need a Bearer token; /health and the dashboard page stay open.");
             } else if expose {
                 println!("No DREAM_API_TOKEN set: the exposed API is unauthenticated on 0.0.0.0:8080 (--i-understand-the-risk was passed). Do not leave this running.");
             } else {
-                println!("No DREAM_API_TOKEN set: the API is unauthenticated — it binds to localhost only. Set DREAM_API_TOKEN before exposing it.");
+                println!("No DREAM_API_TOKEN set: the API is unauthenticated (non-loopback binds are refused without a token). Set DREAM_API_TOKEN before exposing it.");
             }
             if open {
                 open_dashboard(&addr);
@@ -1887,7 +1933,8 @@ async fn main() -> Result<()> {
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
             let server = dream_api::ApiServer::new(&addr, mode.as_str())
                 .with_data_dir(data_dir.clone())
-                .with_workspace(workspace);
+                .with_workspace(workspace)
+                .allow_unauthenticated_expose(i_understand_the_risk);
             server.serve().await?;
         }
         Commands::Dashboard { addr } => {
@@ -2464,14 +2511,8 @@ async fn main() -> Result<()> {
                         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
                     });
                 register_project(&data_dir, &ws, &transcript.text);
-                let mut runtime = build_runtime(
-                    mode,
-                    ws,
-                    data_dir,
-                    &config,
-                    build_providers(None),
-                    false,
-                )?;
+                let mut runtime =
+                    build_runtime(mode, ws, data_dir, &config, build_providers(None), false)?;
                 let report = runtime.run(&transcript.text).await?;
                 println!("\n=== Run report (from voice) ===");
                 println!("status: {:?}", report.status);
@@ -2767,7 +2808,7 @@ async fn main() -> Result<()> {
             let report = dream_benchmarks::run_suite(
                 &run_root,
                 &repo_root,
-                "1.0.0",
+                "1.0.1",
                 &rustc_version,
                 only.as_deref(),
             )
@@ -2876,10 +2917,24 @@ async fn main() -> Result<()> {
             // Tabs persist across CLI invocations via the saved
             // session (URLs + titles; pages are re-fetched).
             load_browser_session(&data_dir);
-            let ws = config
+            let mut ws = config
                 .workspace_root
                 .clone()
                 .unwrap_or_else(|| std::env::current_dir().unwrap());
+            // The user explicitly naming a local file on the CLI
+            // confines browsing to that file's directory (the agent
+            // tool path stays confined to the workspace).
+            let cli_file = match &action {
+                BrowserAction::Open { url } | BrowserAction::Test { url, .. } => {
+                    url.strip_prefix("file://").map(|p| p.to_string())
+                }
+                _ => None,
+            };
+            if let Some(path) = cli_file {
+                if let Some(parent) = std::path::Path::new(&path).parent() {
+                    ws = parent.to_path_buf();
+                }
+            }
             let mut policy = Policy::with_mode(mode)
                 .grant(Category::Browser)
                 .grant(Category::FilesystemRead)

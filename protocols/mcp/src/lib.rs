@@ -30,7 +30,7 @@ use serde_json::Value;
 /// The MCP protocol version Dream Agent speaks (2026 spec).
 pub const PROTOCOL_VERSION: &str = "2026-03-19";
 /// The agent version reported in `initialize`.
-pub const AGENT_VERSION: &str = "1.0.0";
+pub const AGENT_VERSION: &str = "1.0.1";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JsonRpcRequest {
@@ -156,13 +156,7 @@ pub fn tool_input_schema(name: &str) -> Value {
 /// category check: `git_branch`/`git_commit` are `GitWrite`, but
 /// `git_push` stays `Git` so its call reaches the handler, where
 /// the `Publish` explicit-approval check runs.)
-const MUTATING_GIT_TOOLS: &[&str] = &[
-    "git_branch",
-    "git_commit",
-    "git_push",
-    "git_pull",
-    "git_pr",
-];
+const MUTATING_GIT_TOOLS: &[&str] = &["git_branch", "git_commit", "git_push", "git_pull", "git_pr"];
 
 /// True when a tool is safe to run in Observe mode: its category is
 /// not mutating and it is not one of the mutating Git tools.
@@ -308,11 +302,21 @@ impl McpStdioClient {
     /// Spawn an external MCP server. The command is executed
     /// directly (no shell); it must speak JSON-RPC on stdio.
     pub async fn spawn(command: &str, args: &[String]) -> Result<Self> {
-        let mut child = TokioCommand::new(command)
-            .args(args)
+        let mut cmd = TokioCommand::new(command);
+        cmd.args(args)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
+            // External servers do not inherit provider keys, and do
+            // not outlive the client.
+            .env_clear()
+            .kill_on_drop(true);
+        for key in ["PATH", "HOME", "TERM", "TMPDIR"] {
+            if let Ok(v) = std::env::var(key) {
+                cmd.env(key, v);
+            }
+        }
+        let mut child = cmd
             .spawn()
             .map_err(|e| anyhow!("failed to spawn MCP server '{}': {}", command, e))?;
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
@@ -339,7 +343,13 @@ impl McpStdioClient {
         let resp: JsonRpcResponse = tokio::time::timeout(deadline, async {
             loop {
                 let mut line = String::new();
-                let n = self.stdout.read_line(&mut line).await?;
+                // Cap one response line at 4 MiB.
+                let n = tokio::io::AsyncReadExt::take(&mut self.stdout, 4 * 1024 * 1024)
+                    .read_line(&mut line)
+                    .await?;
+                if line.len() >= 4 * 1024 * 1024 && !line.ends_with('\n') {
+                    return Err(anyhow!("MCP server response line exceeds the 4 MiB limit"));
+                }
                 if n == 0 {
                     return Err(anyhow!("MCP server closed stdout (did it crash?)"));
                 }
@@ -442,6 +452,9 @@ impl McpStdioClient {
 // requests with the blocking `dream-http` agent.
 
 fn parse_http_url(url: &str) -> Result<(String, u16, String)> {
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(anyhow!("malformed MCP SSE URL"));
+    }
     let rest = url.strip_prefix("http://").ok_or_else(|| {
         anyhow!("SSE client only supports http:// URLs (use stdio for remote MCP servers)")
     })?;
@@ -449,19 +462,40 @@ fn parse_http_url(url: &str) -> Result<(String, u16, String)> {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
     };
+    if hostport.contains('@') {
+        return Err(anyhow!("MCP SSE URL must not contain userinfo"));
+    }
     let (host, port) = match hostport.rfind(':') {
         Some(i) => (
             hostport[..i].to_string(),
-            hostport[i + 1..].parse().unwrap_or(80),
+            hostport[i + 1..]
+                .parse()
+                .map_err(|_| anyhow!("bad port in MCP SSE URL"))?,
         ),
         None => (hostport.to_string(), 80),
     };
+    if host.is_empty() {
+        return Err(anyhow!("MCP SSE URL has no host"));
+    }
     Ok((host, port, path.to_string()))
 }
 
-fn join_endpoint(base_url: &str, endpoint: &str) -> String {
+fn join_endpoint(base_url: &str, endpoint: &str) -> Result<String> {
     if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
-        return endpoint.to_string();
+        // A server-supplied absolute endpoint must stay on the origin
+        // the user connected to — otherwise a hostile/compromised
+        // server redirects our POSTs (with tool arguments) anywhere.
+        let origin = |u: &str| {
+            u.split("://")
+                .nth(1)
+                .map(|r| r.split('/').next().unwrap_or("").to_ascii_lowercase())
+        };
+        if origin(endpoint) != origin(base_url) {
+            return Err(anyhow!(
+                "MCP server sent an endpoint on a different origin; refusing: {endpoint}"
+            ));
+        }
+        return Ok(endpoint.to_string());
     }
     // A leading "/" is relative to the origin (scheme://host:port),
     // not to the SSE path — per the MCP SSE transport spec.
@@ -474,12 +508,12 @@ fn join_endpoint(base_url: &str, endpoint: &str) -> String {
                 .map(|i| scheme_end + 3 + i)
                 .unwrap_or(base_url.len());
             let origin = &base_url[..origin_end];
-            return format!("{}{}", origin, endpoint);
+            return Ok(format!("{}{}", origin, endpoint));
         }
-        return endpoint.to_string();
+        return Ok(endpoint.to_string());
     }
     let base = base_url.trim_end_matches('/');
-    format!("{}/{}", base, endpoint)
+    Ok(format!("{}/{}", base, endpoint))
 }
 
 /// One parsed SSE event: (event name, data).
@@ -506,6 +540,9 @@ impl<R: AsyncBufRead + Unpin> SseReader<R> {
         let size_str = size_line.trim().split(';').next().unwrap_or("").trim();
         let size = usize::from_str_radix(size_str, 16)
             .map_err(|_| anyhow!("invalid chunk size in SSE stream: '{}'", size_str))?;
+        if size > 4 * 1024 * 1024 {
+            return Err(anyhow!("SSE chunk size {size} exceeds the 4 MiB limit"));
+        }
         if size == 0 {
             // Terminal chunk: read the trailing CRLF and report EOF.
             let mut tail = [0u8; 2];
@@ -549,7 +586,12 @@ impl<R: AsyncBufRead + Unpin> SseReader<R> {
                 return Ok(Some((event, data)));
             }
             match self.next_chunk().await? {
-                Some(chunk) => self.buf.extend_from_slice(&chunk),
+                Some(chunk) => {
+                    if self.buf.len() + chunk.len() > 8 * 1024 * 1024 {
+                        return Err(anyhow!("SSE event exceeds the 8 MiB limit"));
+                    }
+                    self.buf.extend_from_slice(&chunk);
+                }
                 None => {
                     if self.buf.is_empty() {
                         return Ok(None);
@@ -617,7 +659,12 @@ impl McpSseClient {
         // Status line + headers.
         let mut status = String::new();
         reader.read_line(&mut status).await?;
-        if !status.contains("200") {
+        let code: u32 = status
+            .split_whitespace()
+            .nth(1)
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(0);
+        if code != 200 {
             return Err(anyhow!("MCP SSE server returned: {}", status.trim()));
         }
         loop {
@@ -644,7 +691,7 @@ impl McpSseClient {
         })
         .await
         .map_err(|_| anyhow!("timed out waiting for the MCP SSE endpoint event"))??;
-        let endpoint = join_endpoint(url, &endpoint);
+        let endpoint = join_endpoint(url, &endpoint)?;
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
         tokio::spawn(async move {
             while let Ok(Some((event, data))) = sse.next_event().await {

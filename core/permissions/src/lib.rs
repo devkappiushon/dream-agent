@@ -66,6 +66,7 @@ impl Category {
                 // Git is read-only (status/log/diff); mutating git
                 // operations are Category::GitWrite and are mutating.
                 | Category::GitWrite
+                | Category::MemoryWrite
         )
     }
 }
@@ -241,6 +242,16 @@ impl PermissionEngine {
     /// be approved again. A non-one-shot approval (persistent grant)
     /// is left in place. This is the fix for the audit finding that
     /// one-shot approvals were never consumed.
+    /// Non-consuming check, so callers can validate everything else
+    /// first and only consume the one-shot approval at the point of
+    /// no return.
+    pub fn peek_explicit_approval(&self, action: &str, category: Category) -> bool {
+        self.policy
+            .explicit_approvals
+            .iter()
+            .any(|a| a.category == category && a.action == action)
+    }
+
     pub fn has_explicit_approval(&mut self, action: &str, category: Category) -> bool {
         if let Some(pos) = self
             .policy
@@ -381,8 +392,15 @@ impl PermissionEngine {
     }
 
     pub fn path_allowed(&self, path: &str) -> bool {
+        // Reject traversal outright: this is a lexical check, so a
+        // `..` component could walk out of an allowed root. An empty
+        // root must never match (it would allow every absolute path).
+        if path.split(['/', '\\']).any(|c| c == "..") {
+            return false;
+        }
         self.policy.allowed_paths.iter().any(|root| {
-            path == root || path.starts_with(&format!("{}/", root.trim_end_matches('/')))
+            let root = root.trim_end_matches('/');
+            !root.is_empty() && (path == root || path.starts_with(&format!("{root}/")))
         })
     }
 
@@ -423,7 +441,10 @@ pub fn all_categories() -> Vec<(Category, &'static str)> {
         (Category::Network, "fetch URLs / call APIs"),
         (Category::Browser, "operate a browser"),
         (Category::Git, "read git history (read-only)"),
-        (Category::GitWrite, "mutate a git repo: commit, branch, push, pull, PR"),
+        (
+            Category::GitWrite,
+            "mutate a git repo: commit, branch, push, pull, PR",
+        ),
         (Category::Secrets, "access credentials — hard boundary"),
         (Category::Publish, "publish publicly — hard boundary"),
         (Category::Spend, "spend money — hard boundary"),
@@ -569,18 +590,12 @@ mod tests {
         // but commit/branch/push/pull/PR must be denied.
         let mut e = engine(Mode::Observe);
         assert_eq!(e.check(Category::Git, "git:status"), Decision::Allow);
-        assert_eq!(
-            e.check(Category::GitWrite, "git_commit:x"),
-            Decision::Deny
-        );
+        assert_eq!(e.check(Category::GitWrite, "git_commit:x"), Decision::Deny);
         assert_eq!(
             e.check(Category::GitWrite, "git_branch:create"),
             Decision::Deny
         );
-        assert_eq!(
-            e.check(Category::GitWrite, "git_push:x"),
-            Decision::Deny
-        );
+        assert_eq!(e.check(Category::GitWrite, "git_push:x"), Decision::Deny);
         assert!(Category::GitWrite.is_mutating());
         assert!(!Category::Git.is_mutating());
     }
@@ -596,9 +611,11 @@ mod tests {
         // A different action was never approved.
         assert!(!e.has_explicit_approval("git_pull", Category::Publish));
         // A persistent (non-one-shot) approval survives repeated use.
-        let mut e2 = PermissionEngine::new(
-            Policy::with_mode(Mode::Autonomous).approve("spend:buy", Category::Spend, "user"),
-        );
+        let mut e2 = PermissionEngine::new(Policy::with_mode(Mode::Autonomous).approve(
+            "spend:buy",
+            Category::Spend,
+            "user",
+        ));
         // Policy::approve creates one-shot approvals, so this one is
         // consumed by the first check() that allows on it.
         assert_eq!(e2.check(Category::Spend, "spend:buy"), Decision::Allow);

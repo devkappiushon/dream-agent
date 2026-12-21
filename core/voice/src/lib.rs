@@ -416,7 +416,12 @@ pub fn speak(text: &str, out: Option<&Path>) -> Result<(String, Option<PathBuf>)
     match engine.as_str() {
         "espeak-ng" | "espeak" => {
             let mut cmd = std::process::Command::new(&engine);
-            cmd.arg(text);
+            // Leading-dash text must not be parsed as an option.
+            cmd.arg(if text.starts_with('-') {
+                format!(" {text}")
+            } else {
+                text.to_string()
+            });
             if let Some(o) = out {
                 cmd.args(["-w", o.to_str().unwrap()]);
             }
@@ -429,7 +434,10 @@ pub fn speak(text: &str, out: Option<&Path>) -> Result<(String, Option<PathBuf>)
             Ok((engine, out.map(|p| p.to_path_buf())))
         }
         "festival" => {
-            let script = format!("(SayText \"{}\")", text.replace('"', "\\\""));
+            let script = format!(
+                "(SayText \"{}\")",
+                text.replace('\\', "\\\\").replace('"', "\\\"")
+            );
             let mut cmd = std::process::Command::new("festival");
             cmd.args(["--tts"]);
             if out.is_some() {
@@ -442,7 +450,8 @@ pub fn speak(text: &str, out: Option<&Path>) -> Result<(String, Option<PathBuf>)
                 .stdin(std::process::Stdio::piped())
                 .spawn()
                 .map_err(|e| anyhow!("failed to run festival: {}", e))?;
-            if let Some(stdin) = child.stdin.as_mut() {
+            // Close stdin before wait: festival reads until EOF.
+            if let Some(mut stdin) = child.stdin.take() {
                 let _ = stdin.write_all(script.as_bytes());
             }
             let status = child.wait()?;
@@ -454,7 +463,11 @@ pub fn speak(text: &str, out: Option<&Path>) -> Result<(String, Option<PathBuf>)
         _ => {
             // macOS `say`
             let mut cmd = std::process::Command::new("say");
-            cmd.arg(text);
+            cmd.arg(if text.starts_with('-') {
+                format!(" {text}")
+            } else {
+                text.to_string()
+            });
             if let Some(o) = out {
                 cmd.args(["-o", o.to_str().unwrap(), "--data-format=LEF32@22050"]);
             }

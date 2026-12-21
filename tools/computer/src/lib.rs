@@ -305,6 +305,9 @@ impl Computer {
 
     /// Focus a window by id or by (case-insensitive) title match.
     pub fn focus_window(&mut self, id_or_title: &str) -> Result<Window> {
+        if id_or_title.trim().is_empty() {
+            return Err(anyhow!("focus_window requires a non-empty id or title"));
+        }
         let windows = self.list_windows()?;
         let found = windows.iter().find(|w| {
             w.id == id_or_title
@@ -420,7 +423,9 @@ impl Computer {
                         .spawn()
                         .context("running xclip")?;
                     use std::io::Write;
-                    if let Some(stdin) = child.stdin.as_mut() {
+                    // take()+drop closes stdin: xclip/xsel read until
+                    // EOF, so as_mut() + wait() deadlocked forever.
+                    if let Some(mut stdin) = child.stdin.take() {
                         stdin.write_all(text.as_bytes())?;
                     }
                     let status = child.wait()?;
@@ -436,7 +441,9 @@ impl Computer {
                         .spawn()
                         .context("running xsel")?;
                     use std::io::Write;
-                    if let Some(stdin) = child.stdin.as_mut() {
+                    // take()+drop closes stdin: xclip/xsel read until
+                    // EOF, so as_mut() + wait() deadlocked forever.
+                    if let Some(mut stdin) = child.stdin.take() {
                         stdin.write_all(text.as_bytes())?;
                     }
                     let status = child.wait()?;
