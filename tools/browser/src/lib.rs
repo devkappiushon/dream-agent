@@ -535,6 +535,8 @@ pub struct BrowserSession {
     /// Workspace root local files are confined to (set when a local
     /// page is opened through the confined path).
     pub local_root: Option<PathBuf>,
+    /// Force a driver instead of auto-detecting (tests, embeddings).
+    pub driver_override: Option<DriverKind>,
 }
 
 impl BrowserSession {
@@ -545,6 +547,14 @@ impl BrowserSession {
             downloads_dir,
             history: Vec::new(),
             local_root: None,
+            driver_override: None,
+        }
+    }
+
+    pub fn with_driver(downloads_dir: PathBuf, driver: DriverKind) -> Self {
+        Self {
+            driver_override: Some(driver),
+            ..Self::new(downloads_dir)
         }
     }
 
@@ -620,7 +630,7 @@ impl BrowserSession {
     /// Open a URL in a new tab (or reuse the current empty one).
     /// Driver: Chromium when installed (rendered DOM), else HTTP-DOM.
     pub fn open(&mut self, url: &str) -> Result<&Tab> {
-        let driver = Self::preferred_driver();
+        let driver = self.driver_override.unwrap_or_else(Self::preferred_driver);
         let (html, used) = Self::fetch(url, driver)?;
         let title = parse_title(&html);
         let tab = Tab {
@@ -1569,7 +1579,7 @@ mod tests {
     #[test]
     fn open_click_and_type_over_http() {
         let (port, _h) = test_server();
-        let mut s = BrowserSession::new(PathBuf::from("/tmp"));
+        let mut s = BrowserSession::with_driver(PathBuf::from("/tmp"), DriverKind::HttpDom);
         let base = format!("http://127.0.0.1:{}/", port);
         let tab = s.open(&base).expect("open test page");
         assert_eq!(tab.driver, DriverKind::HttpDom);
@@ -1594,7 +1604,7 @@ mod tests {
     #[test]
     fn click_follows_links() {
         let (port, _h) = test_server();
-        let mut s = BrowserSession::new(PathBuf::from("/tmp"));
+        let mut s = BrowserSession::with_driver(PathBuf::from("/tmp"), DriverKind::HttpDom);
         let base = format!("http://127.0.0.1:{}/", port);
         s.open(&base).unwrap();
         let out = s.click("#next").expect("click link");
@@ -1605,7 +1615,7 @@ mod tests {
     #[test]
     fn click_missing_element_fails_honestly() {
         let (port, _h) = test_server();
-        let mut s = BrowserSession::new(PathBuf::from("/tmp"));
+        let mut s = BrowserSession::with_driver(PathBuf::from("/tmp"), DriverKind::HttpDom);
         let base = format!("http://127.0.0.1:{}/", port);
         s.open(&base).unwrap();
         assert!(s.click("#nope").is_err());
@@ -1614,7 +1624,7 @@ mod tests {
     #[test]
     fn website_test_pass_and_fail() {
         let (port, _h) = test_server();
-        let mut s = BrowserSession::new(PathBuf::from("/tmp"));
+        let mut s = BrowserSession::with_driver(PathBuf::from("/tmp"), DriverKind::HttpDom);
         let base = format!("http://127.0.0.1:{}/", port);
         let ok = s
             .test_url(&base, &["h1".to_string(), "#main".to_string()])
@@ -1631,7 +1641,7 @@ mod tests {
         let (port, _h) = test_server();
         std::env::set_var("DREAM_TEST_USER", "bob");
         std::env::set_var("DREAM_TEST_PASS", "hunter2");
-        let mut s = BrowserSession::new(PathBuf::from("/tmp"));
+        let mut s = BrowserSession::with_driver(PathBuf::from("/tmp"), DriverKind::HttpDom);
         let base = format!("http://127.0.0.1:{}/", port);
         let out = s
             .login(
@@ -1654,7 +1664,7 @@ mod tests {
     fn login_missing_env_fails() {
         let (port, _h) = test_server();
         std::env::remove_var("DREAM_TEST_NO_USER");
-        let mut s = BrowserSession::new(PathBuf::from("/tmp"));
+        let mut s = BrowserSession::with_driver(PathBuf::from("/tmp"), DriverKind::HttpDom);
         let base = format!("http://127.0.0.1:{}/", port);
         assert!(s
             .login(
@@ -1670,7 +1680,7 @@ mod tests {
     #[test]
     fn screenshot_without_chromium_fails_honestly() {
         let (port, _h) = test_server();
-        let mut s = BrowserSession::new(PathBuf::from("/tmp"));
+        let mut s = BrowserSession::with_driver(PathBuf::from("/tmp"), DriverKind::HttpDom);
         let base = format!("http://127.0.0.1:{}/", port);
         s.open(&base).unwrap();
         if detect_chromium().is_none() {
@@ -1724,7 +1734,7 @@ mod tests {
     #[test]
     fn session_save_load_roundtrip() {
         let (port, _h) = test_server();
-        let mut s = BrowserSession::new(PathBuf::from("/tmp"));
+        let mut s = BrowserSession::with_driver(PathBuf::from("/tmp"), DriverKind::HttpDom);
         let base = format!("http://127.0.0.1:{}/", port);
         s.open(&base).unwrap();
         let path =
