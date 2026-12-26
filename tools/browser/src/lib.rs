@@ -559,6 +559,15 @@ impl BrowserSession {
     }
 
     pub fn preferred_driver() -> DriverKind {
+        // Explicit override (CI, embeddings): DREAM_BROWSER_DRIVER=
+        // http-dom|chromium. Auto-detection otherwise prefers
+        // Chromium where present — whose click/type are stubs, so
+        // environments that need DOM interaction must opt out.
+        match std::env::var("DREAM_BROWSER_DRIVER").ok().as_deref() {
+            Some("http-dom") => return DriverKind::HttpDom,
+            Some("chromium") => return DriverKind::Chromium,
+            _ => {}
+        }
         if detect_chromium().is_some() {
             DriverKind::Chromium
         } else {

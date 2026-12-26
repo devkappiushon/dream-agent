@@ -129,6 +129,18 @@ impl SandboxBackend {
     /// Docker is only chosen when `docker info` succeeds — a binary
     /// without a daemon does not count.
     pub fn detect() -> Self {
+        // Explicit override (CI, embeddings): DREAM_SANDBOX_BACKEND=
+        // docker|bubblewrap|user-namespace|restricted-process.
+        // Auto-detection prefers Docker where a daemon exists, but
+        // the container lacks host binaries (cargo, test
+        // workspaces), so such environments must opt out.
+        match std::env::var("DREAM_SANDBOX_BACKEND").ok().as_deref() {
+            Some("docker") => return SandboxBackend::Docker,
+            Some("bubblewrap") => return SandboxBackend::Bubblewrap,
+            Some("user-namespace") => return SandboxBackend::UserNamespace,
+            Some("restricted-process") => return SandboxBackend::RestrictedProcess,
+            _ => {}
+        }
         if Self::command_exists("docker")
             && std::process::Command::new("docker")
                 .args(["info"])

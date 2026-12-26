@@ -1912,24 +1912,22 @@ impl ToolRegistry {
         }
         let stdout_task = child.stdout.take().map(|p| tokio::spawn(drain_capped(p)));
         let stderr_task = child.stderr.take().map(|p| tokio::spawn(drain_capped(p)));
-        let fut = async {
-            let status = child.wait().await?;
-            let stdout = match stdout_task {
-                Some(t) => t.await.unwrap_or_default(),
-                None => Vec::new(),
-            };
-            let stderr = match stderr_task {
-                Some(t) => t.await.unwrap_or_default(),
-                None => Vec::new(),
-            };
-            Ok::<_, std::io::Error>(std::process::Output {
-                status,
-                stdout,
-                stderr,
-            })
-        };
-        match tokio::time::timeout(std::time::Duration::from_secs(secs), fut).await {
-            Ok(Ok(out)) => Ok(out),
+        match tokio::time::timeout(std::time::Duration::from_secs(secs), child.wait()).await {
+            Ok(Ok(status)) => {
+                let stdout = match stdout_task {
+                    Some(t) => t.await.unwrap_or_default(),
+                    None => Vec::new(),
+                };
+                let stderr = match stderr_task {
+                    Some(t) => t.await.unwrap_or_default(),
+                    None => Vec::new(),
+                };
+                Ok(std::process::Output {
+                    status,
+                    stdout,
+                    stderr,
+                })
+            }
             Ok(Err(e)) => Err(format!("failed to wait for command: {}", e)),
             Err(_) => {
                 #[cfg(unix)]
@@ -1937,6 +1935,16 @@ impl ToolRegistry {
                     unsafe {
                         libc::kill(-(pid as i32), libc::SIGKILL);
                     }
+                }
+                // Reap the killed child: dropping the wait future
+                // left a zombie whose /proc entry (and pid) stayed
+                // alive, so "killed" processes looked immortal.
+                let _ = child.wait().await;
+                if let Some(t) = stdout_task {
+                    t.abort();
+                }
+                if let Some(t) = stderr_task {
+                    t.abort();
                 }
                 Err(format!(
                     "command timed out after {}s (process group killed)",

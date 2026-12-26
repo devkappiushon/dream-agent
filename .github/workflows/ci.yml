@@ -17,7 +17,15 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests
-        run: cargo test --workspace
+        # Runner has Chromium (click/type are stubs there) and a
+        # Docker daemon (container lacks host cargo/workspace):
+        # force the drivers the tests actually exercise.
+        env:
+          DREAM_BROWSER_DRIVER: http-dom
+          DREAM_SANDBOX_BACKEND: bubblewrap
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
+          cargo test --workspace
 
   audit:
     runs-on: ubuntu-latest
