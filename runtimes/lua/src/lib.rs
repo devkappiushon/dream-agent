@@ -247,7 +247,7 @@ impl LuaExecutor {
         for name in [
             "io", "os", "package", "debug", "dofile", "loadfile", "load", "require",
         ] {
-            globals.set(name, LuaValue::Nil).map_err(&merr)?;
+            globals.set(name, LuaValue::Nil).map_err(merr)?;
         }
 
         // `print` is captured into a log instead of writing to stdout.
@@ -278,28 +278,28 @@ impl LuaExecutor {
                 }
                 Ok(())
             })
-            .map_err(&merr)?;
-        globals.set("print", print_fn).map_err(&merr)?;
+            .map_err(merr)?;
+        globals.set("print", print_fn).map_err(merr)?;
 
         // Build the `context` table the skill receives.
-        let context = lua.create_table().map_err(&merr)?;
+        let context = lua.create_table().map_err(merr)?;
         context
             .set("project_path", ctx.project_path.display().to_string())
-            .map_err(&merr)?;
+            .map_err(merr)?;
         context
             .set("workspace", ctx.workspace_root.display().to_string())
-            .map_err(&merr)?;
+            .map_err(merr)?;
         if let Some(obj) = extra_context.as_object() {
             for (k, v) in obj {
                 if k != "project_path" && k != "workspace" && k != "tools" {
                     context
                         .set(k.as_str(), json_to_lua(&lua, v)?)
-                        .map_err(&merr)?;
+                        .map_err(merr)?;
                 }
             }
         }
 
-        let tools = lua.create_table().map_err(&merr)?;
+        let tools = lua.create_table().map_err(merr)?;
         let workspace = Arc::new(ctx.workspace_root.clone());
         if skill.capabilities.iter().any(|c| c == "list_files") {
             let ws = Arc::clone(&workspace);
@@ -312,8 +312,8 @@ impl LuaExecutor {
                         .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
                     Ok(files)
                 })
-                .map_err(&merr)?;
-            tools.set("list_files", list_fn).map_err(&merr)?;
+                .map_err(merr)?;
+            tools.set("list_files", list_fn).map_err(merr)?;
         }
         if skill.capabilities.iter().any(|c| c == "read_file") {
             let ws = Arc::clone(&workspace);
@@ -326,8 +326,8 @@ impl LuaExecutor {
                         .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
                     Ok(content)
                 })
-                .map_err(&merr)?;
-            tools.set("read_file", read_fn).map_err(&merr)?;
+                .map_err(merr)?;
+            tools.set("read_file", read_fn).map_err(merr)?;
         }
         if skill.capabilities.iter().any(|c| c == "calculator") {
             let calc_fn = lua
@@ -339,24 +339,24 @@ impl LuaExecutor {
                         dream_tools::calc::evaluate(&expr).map_err(mlua::Error::RuntimeError)?;
                     Ok(v)
                 })
-                .map_err(&merr)?;
-            tools.set("calculator", calc_fn).map_err(&merr)?;
+                .map_err(merr)?;
+            tools.set("calculator", calc_fn).map_err(merr)?;
         }
-        context.set("tools", tools).map_err(&merr)?;
+        context.set("tools", tools).map_err(merr)?;
 
         // Load the skill chunk; it must return the skill table.
         let skill_table: mlua::Table = lua
             .load(source)
             .set_name(&skill.name)
             .eval()
-            .map_err(&merr)?;
+            .map_err(merr)?;
         let execute: mlua::Function = skill_table.get("execute").map_err(|_| {
             anyhow!(
                 "Lua skill '{}' did not return a table with an execute function",
                 skill.name
             )
         })?;
-        let returned: LuaValue = execute.call(context).map_err(&merr)?;
+        let returned: LuaValue = execute.call(context).map_err(merr)?;
         lua.remove_hook();
         let _ = counter;
 
