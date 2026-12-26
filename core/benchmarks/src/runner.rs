@@ -201,7 +201,13 @@ async fn run_task_inner(task: &BenchmarkTask, root: &Path, repo_root: &Path) -> 
             // B1: existence is not proof — a 0-byte output.md used
             // to count as a pass. The deliverable must have content.
             let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-            Ok(file_creation_outcome(&report.status, file.exists(), len, report.evidence_count, report.steps.len()))
+            Ok(file_creation_outcome(
+                &report.status,
+                file.exists(),
+                len,
+                report.evidence_count,
+                report.steps.len(),
+            ))
         }
         "research" => {
             let report = run_agent_goal(task.goal, &ws, &data).await?;

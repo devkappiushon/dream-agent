@@ -381,9 +381,8 @@ impl Planner {
                 .trim_matches(|c: char| !c.is_alphanumeric())
                 .to_ascii_lowercase();
             if matches!(kw.as_str(), "called" | "named" | "file") {
-                let name = w[1].trim_matches(|c: char| {
-                    matches!(c, '"' | '\'' | '.' | ',' | ';' | ':')
-                });
+                let name =
+                    w[1].trim_matches(|c: char| matches!(c, '"' | '\'' | '.' | ',' | ';' | ':'));
                 if Self::is_plain_filename(name) {
                     return Some(name.to_string());
                 }
@@ -446,11 +445,7 @@ impl Planner {
                 "an independently recomputed value",
             ))
         } else if has_tests {
-            Some((
-                "test_run",
-                serde_json::json!({}),
-                "test suite: 0 failures",
-            ))
+            Some(("test_run", serde_json::json!({}), "test suite: 0 failures"))
         } else {
             None
         }
