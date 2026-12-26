@@ -845,9 +845,9 @@ mod tests {
     /// /proc cmdline marker above. (Tests run in parallel, so a
     /// fixed duration could collide with another test's sleeper.)
 
-    /// Backend for tests that assert host-visible behaviour (exit
-    /// codes, process kill): never Docker, whose container hides
-    /// processes from the host and lacks the test workspace.
+    // Backend for tests that assert host-visible behaviour (exit
+    // codes, process kill): never Docker, whose container hides
+    // processes from the host and lacks the test workspace.
     fn test_backend() -> SandboxBackend {
         if SandboxBackend::command_exists("bwrap") {
             SandboxBackend::Bubblewrap
