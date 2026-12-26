@@ -1016,7 +1016,13 @@ impl BrowserSession {
     /// navigation from the page stays under the same root.
     pub fn open_local_file(&mut self, path: &Path, root: &Path) -> Result<&Tab> {
         let url = format!("file://{}", path.display());
-        let (html, driver) = match detect_chromium() {
+        let want_chromium =
+            self.driver_override.unwrap_or_else(Self::preferred_driver) == DriverKind::Chromium;
+        let (html, driver) = match if want_chromium {
+            detect_chromium()
+        } else {
+            None
+        } {
             Some(bin) => {
                 let out = StdCommand::new(&bin)
                     .args([
