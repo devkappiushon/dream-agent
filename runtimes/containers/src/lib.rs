@@ -603,13 +603,17 @@ impl Sandbox {
                     "/".into(),
                     "--tmpfs".into(),
                     "/tmp".into(),
+                    // Bind the workspace BEFORE hiding /home and
+                    // /root: a workspace under /home (the common
+                    // case) would otherwise be hidden by the tmpfs
+                    // mount and the bind source would not exist.
+                    "--bind".into(),
+                    root.to_string_lossy().into_owned(),
+                    "/tmp/workspace".into(),
                     "--tmpfs".into(),
                     "/home".into(),
                     "--tmpfs".into(),
                     "/root".into(),
-                    "--bind".into(),
-                    root.to_string_lossy().into_owned(),
-                    "/tmp/workspace".into(),
                     "--proc".into(),
                     "/proc".into(),
                     "--dev".into(),
