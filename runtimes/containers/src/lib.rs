@@ -516,7 +516,12 @@ impl Sandbox {
             argv.push("prlimit".to_string());
             argv.push(format!("--as={}", self.config.memory_mb * 1024 * 1024));
             argv.push(format!("--cpu={}", self.config.cpu_secs));
-            argv.push("--nproc=256".to_string());
+            // No --nproc: RLIMIT_NPROC counts every process of
+            // the host uid, not just the sandbox's, so a fixed cap
+            // makes clone() fail with EAGAIN on any busy host
+            // (CI runners, desktops). Process-count bounding is
+            // Docker's --pids-limit; local backends rely on the
+            // timeout + memory/CPU caps above.
         }
         match self.backend {
             SandboxBackend::Docker => {
