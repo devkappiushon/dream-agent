@@ -4,6 +4,17 @@ All notable changes to Dream Agent will be documented here. The
 format is based on Keep a Changelog, and this project adheres to
 Semantic Versioning once it reaches 1.0.0.
 
+
+## [Unreleased]
+
+- Open-source readiness: `SECURITY.md` reporting route now names
+  GitHub private vulnerability reporting (enabled on the repo) and
+  a security contact, with a supported-versions table; issue
+  templates gained a private-security contact link; expanded
+  `CONTRIBUTING.md` (setup, tests, good-first-issue funnel);
+  README status/security-model updates; release workflow archive
+  names now follow the pushed tag instead of a hardcoded 1.0.0.
+  No runtime behaviour change.
 ## [1.0.1] — 2026-12-21 — Security/correctness audit (wave 4)
 
 Systematic audit of the Rust core, Lua/WASM runtimes, tools, API/MCP,

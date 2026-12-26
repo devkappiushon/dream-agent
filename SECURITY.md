@@ -1,9 +1,9 @@
 # Security — Dream Agent
 
-> **Status: 1.0.0 (Phase 8).** This document describes the security
+> **Status: 1.0.1.** This document describes the security
 > design that is implemented today and the parts that are *not* yet
 > in place. The first audit is recorded in
-> [docs/SECURITY-AUDIT-1.0.md](SECURITY-AUDIT-1.0.md): two real
+> [docs/SECURITY-AUDIT-1.0.md](docs/SECURITY-AUDIT-1.0.md): two real
 > findings (a terminal-tool publish bypass and a symlink escape in
 > file tools) were found and fixed in 1.0.0. An audit is a snapshot,
 > not a guarantee — see the residual risks there.
@@ -18,7 +18,7 @@
    live), user-namespace `unshare`, or a restricted child process
    as a last resort. The backend actually used and what it isolates
    is recorded in every execution result — it is never faked. See
-   [docs/SANDBOX.md](SANDBOX.md). The restricted-process fallback
+   [docs/SANDBOX.md](docs/SANDBOX.md). The restricted-process fallback
    is policy-only isolation, and the result says so.
 3. **Hard boundaries exist in every mode.** Even Autonomous mode
    cannot delete files, publish publicly, spend money, access
@@ -89,7 +89,7 @@ changing security settings have appropriate safeguards.
   and the execution handler, because the `Git` category is coarse
   (it covers read-only `git_status` too). Re-verified in the 1.0.0
   audit — the Phase 5 leak is still closed. See
-  [docs/MCP.md](MCP.md).
+  [docs/MCP.md](docs/MCP.md).
 
 ## Lua and WASM
 
@@ -119,8 +119,15 @@ changing security settings have appropriate safeguards.
 
 ## Reporting a vulnerability
 
-**Do not open a public issue for a security problem.** Email the
-maintainer instead, with:
+**Do not open a public issue for a security problem.**
+
+1. Preferred: use GitHub private vulnerability reporting on this
+   repository — **Security tab → Report a vulnerability**
+   (enabled for `problemsolver-web/dream-agent`).
+2. Or email **devdeck67@gmail.com** with the subject
+   `Dream Agent security report`.
+
+Include:
 
 - what you found, and what an attacker could do with it;
 - steps to reproduce (a minimal command or script);
@@ -135,10 +142,16 @@ serious issues. If you have not heard back within 14 days, open
 a public issue saying only that you sent a security report and
 have had no reply (no details).
 
-Until a dedicated security contact address is published, use the
-maintainer's contact listed in `GOVERNANCE.md` (or open a draft
-security advisory on the GitHub repository, if advisories are
-enabled there).
+## Supported versions
+
+| Version | Supported |
+|---|---|
+| 1.0.x (latest release) | Yes — security fixes land here |
+| < 1.0 | No — upgrade to the latest release |
+
+Dream Agent is maintained by a single maintainer (see
+`GOVERNANCE.md`); only the latest release line receives security
+fixes.
 
 ## Release gates (Phase 8, done in 1.0.0)
 

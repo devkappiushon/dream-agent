@@ -1,14 +1,11 @@
 # Release — build release binaries and attach them to a GitHub release.
 #
-# This workflow has never run on GitHub (there is no remote yet);
-# it is a file, tested only by reading it and by building the same
-# commands locally. When a remote exists, creating a tag `v1.0.0`
-# runs it.
-#
-# It builds the release binary on Linux, macOS and Windows, zips
-# each one with the docs a new user needs, and uploads them to the
-# release. Nothing here is signed: release signing is an open item
-# (see docs/RELEASE-CHECKLIST-1.0.md).
+# Triggered by pushing a version tag (e.g. `git tag v1.0.1`). It
+# builds the release binary on Linux, macOS and Windows, zips each
+# one with the docs a new user needs, and uploads them to a draft
+# GitHub release for the maintainer to review and publish. Archive
+# names follow the pushed tag. Nothing here is signed: release
+# signing is an open item (see docs/RELEASE-CHECKLIST-1.0.md).
 
 name: Release
 
@@ -27,13 +24,13 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            archive: dream-agent-1.0.0-linux-x86_64.zip
+            archive: dream-agent-${{ github.ref_name }}-linux-x86_64.zip
           - os: macos-latest
             target: x86_64-apple-darwin
-            archive: dream-agent-1.0.0-macos-x86_64.zip
+            archive: dream-agent-${{ github.ref_name }}-macos-x86_64.zip
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            archive: dream-agent-1.0.0-windows-x86_64.zip
+            archive: dream-agent-${{ github.ref_name }}-windows-x86_64.zip
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -49,15 +46,22 @@ jobs:
           if [ "${{ runner.os }}" = "Windows" ]; then BIN="$BIN.exe"; fi
           "$BIN" --version
           "$BIN" doctor || echo "doctor reported a problem (see the log); the binary runs"
-      - name: Package the release
+      - name: Package the release (Unix)
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           mkdir -p dist
-          BIN="target/${{ matrix.target }}/release/dream"
-          if [ "${{ runner.os }}" = "Windows" ]; then BIN="$BIN.exe"; fi
-          cp "$BIN" dist/
+          cp "target/${{ matrix.target }}/release/dream" dist/
           cp README.md CHANGELOG.md LICENSE docs/GETTING-STARTED.md dist/
           cd dist && zip -r "../${{ matrix.archive }}" . && cd ..
+      - name: Package the release (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/dream.exe" dist/
+          Copy-Item README.md, CHANGELOG.md, LICENSE, docs/GETTING-STARTED.md dist/
+          Compress-Archive -Path dist/* -DestinationPath "${{ matrix.archive }}"
       - name: Upload the archive
         uses: actions/upload-artifact@v4
         with:
@@ -77,5 +81,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*.zip
-          body_path: docs/RELEASE-NOTES-1.0.md
+          generate_release_notes: true
           draft: true

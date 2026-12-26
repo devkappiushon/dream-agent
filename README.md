@@ -1,5 +1,9 @@
 # Dream Agent
 
+[![CI](https://github.com/problemsolver-web/dream-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/problemsolver-web/dream-agent/actions/workflows/ci.yml)
+![License](https://img.shields.io/badge/license-MIT-green)
+![Rust](https://img.shields.io/badge/Rust-stable-orange)
+
 **An autonomous AI operating system — not just an agent that answers questions or writes code.**
 
 Dream Agent understands a goal, researches it, makes decisions, uses computers, writes and executes code, manages projects, learns from previous work, collaborates with other agents, detects its own mistakes, and delivers finished results — with proof.
@@ -68,7 +72,7 @@ dream sessions
 dream memory search bakery
 
 # Or build and test from the checkout without installing:
-cargo test --workspace        # 397 tests
+cargo test --workspace        # 465 tests at 1.0.1
 cargo clippy --workspace --all-targets
 cargo fmt --all
 cargo run -p dream-cli -- run "Create a file with a hello message" --mode autonomous
@@ -177,7 +181,7 @@ Without a key, the chain is `ollama → demo`; with a key, `<provider> → ollam
 - **Security audit** — `cargo audit` over the dependency tree (cargo-audit 0.23.0) plus a code review of the permission engine, sandbox, MCP server and API auth. Found and fixed in 1.0.0: wasmtime 30.0.2 → 36.0.23 (27 advisories, including critical sandbox escapes), rusqlite 0.32.1 → 0.41.1 (libsqlite3-sys CVE-2026-119375), a terminal-tool bypass of the Publish hard boundary (`git push` / `cargo publish` through the terminal), and a symlink escape in file tools. API bearer-token comparison is now constant-time. The Phase 5 MCP Observe-mode git leak fix was re-verified and still holds. One residual warning remains (fxhash, unmaintained, no fix available). See [docs/SECURITY-AUDIT-1.0.md](docs/SECURITY-AUDIT-1.0.md) and [SECURITY.md](SECURITY.md).
 - **Health check** — `dream doctor` probes the install (Rust version, `cargo`/`git`, data-dir writability, API token, sandbox backend, Ollama reachability, optional tools) and prints a health report, exiting non-zero when something required is broken. `dream doctor --json` prints the same report as JSON. See [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md).
 - **Public benchmark suite** — `dream benchmark` runs a fixed 10-task set (file creation, research, code fix, workflow run, skill run, memory recall, git operation, analysis, slides creation, team run) with the Demo provider and local tools, and records success/latency/evidence counts to `benchmarks/results/<date>.json`. Results are Dream Agent's own numbers only — no comparison with any other agent is claimed. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
-- **Installation packages** — `scripts/install.sh` builds from source with cargo, installs to `~/.local/bin`, and verifies with `dream --version` and `dream doctor`; a `Dockerfile` builds Dream Agent and runs `dream serve` (not built in this VM — no Docker there — and never pushed to a registry); `.github/workflows/ci.yml` (test, fmt, clippy) and `release.yml` (release binaries; never run on GitHub — no remote exists).
+- **Installation packages** — `scripts/install.sh` builds from source with cargo, installs to `~/.local/bin`, and verifies with `dream --version` and `dream doctor`; a `Dockerfile` builds Dream Agent and runs `dream serve` (not built in the development VM — no Docker there — and never pushed to a registry); `.github/workflows/ci.yml` (test, fmt, clippy) and `release.yml` (release binaries on version tags).
 - **Documentation** — docs index ([docs/README.md](docs/README.md)), `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md` with a vulnerability-reporting process, a getting-started guide ([docs/GETTING-STARTED.md](docs/GETTING-STARTED.md)), and this README rewritten for 1.0.0.
 - **Community system** — skill contribution template (`skills/TEMPLATE.lua`, `skills/CONTRIBUTING-SKILL.md`), plugin template (`plugins/TEMPLATE.md`), issue/PR templates in `.github/`, and `GOVERNANCE.md` (single maintainer: Polash).
 - **397 tests, 0 failures** (366 in Phase 7 → 397); `cargo fmt --check` clean; `cargo clippy --workspace --all-targets` 0 warnings. Live smoke test in the headless VM: `dream doctor`, the benchmark suite end-to-end (real results file), `scripts/install.sh` in a scratch directory, and a `dream run` with the Demo provider. See [docs/RELEASE-NOTES-1.0.md](docs/RELEASE-NOTES-1.0.md).
@@ -193,7 +197,7 @@ Without a key, the chain is `ollama → demo`; with a key, `<provider> → ollam
 - No real integrations (Gmail/Calendar/GitHub/Slack) — ten reliable integrations beat a hundred unreliable ones.
 - No Docker in this VM, so the Docker sandbox backend is implemented but untested here; the Bubblewrap backend is the one verified live. The Dockerfile was not built here.
 - Real provider calls via rustls are rejected by this VM's TLS-terminating egress proxy; Demo provider and local Ollama are unaffected, and research and browser fetches work via the system-curl fallback. On a normal network, provider calls work directly.
-- No published release, no remote repository, no CI runs on GitHub yet. No Windows/macOS testing. The desktop app is a scaffold that has never been compiled. Release binaries are unsigned (no signing key yet).
+- Public since December 2026 with CI on GitHub; still a young project with a single maintainer and no user-count or popularity claims. No Windows/macOS testing yet. The desktop app is a scaffold that has never been compiled. Release binaries are unsigned (no signing key yet).
 - No security audit by an independent auditor — the 1.0.0 audit was done by the project's own agent. See [docs/SECURITY-AUDIT-1.0.md](docs/SECURITY-AUDIT-1.0.md) for the residual risks, including zip symlink entries and prompt injection.
 
 ## Three things we deliberately do NOT do
@@ -224,9 +228,62 @@ dream-agent/
 └── docs/         architecture · security · roadmap · tools · model router · voice · vision · creative · scheduling · remote · analysis · benchmarks · audit
 ```
 
+## Security model
+
+Dream Agent executes tools, code, and browser/computer actions, so
+the trust layer is a first-class subsystem (L6), not a prompt:
+
+- **Permission engine, default-deny** — Observe / Supervised /
+  Autonomous modes with per-category grants (filesystem, terminal,
+  network, browser, git, secrets, publish, spend, computer control,
+  memory write). Secrets, publish, and spend are hard boundaries:
+  explicit per-action approval in every mode, including Autonomous.
+- **OS-enforced sandboxing for code execution** — Docker, Bubblewrap
+  (user + network namespaces, workspace-only writes, `/home` hidden,
+  no network), user-namespace `unshare`, or a restricted process as
+  a labelled last resort. The backend used and what it isolates is
+  recorded in every result; it is never faked.
+- **Workspace confinement** — path traversal and symlink escapes out
+  of the workspace are rejected; deletes checkpoint first and go to
+  trash; terminal commands are allowlisted with destructive and
+  publish subcommands blocked.
+- **Sandboxed extensions** — Lua skills run with dangerous globals
+  removed plus memory/instruction caps and capability-only access;
+  WASM plugins run in Wasmtime with a fuel limit and a single
+  `env.log` import.
+- **Audited decisions** — every permission check is logged and the
+  event journal is append-only; API access uses a bearer token with
+  constant-time comparison and non-loopback binds are refused
+  without one.
+
+Known limits (prompt-injection scanning of tool outputs, API rate
+limiting/TLS, terminal-tool sandboxing) are listed honestly in
+[SECURITY.md](SECURITY.md), which also has the supported-versions
+table and private vulnerability-reporting route. The 1.0.0 audit
+record is [docs/SECURITY-AUDIT-1.0.md](docs/SECURITY-AUDIT-1.0.md);
+1.0.1 was a further security/correctness audit (see CHANGELOG.md).
+
+## Honest status and roadmap
+
+- **Current release:** 1.0.1 (465 tests at 1.0.1, `cargo test
+  --workspace`; CI on GitHub). All 8 planned phases are complete;
+  post-1.0 work is tracked in [docs/ROADMAP.md](docs/ROADMAP.md)
+  and as GitHub issues (`good first issue` / `help wanted`).
+- **Known gaps:** unsigned release binaries, no Windows/macOS
+  testing, desktop app is an uncompiled scaffold, Chromium
+  click/type need CDP (not implemented), Docker sandbox backend and
+  Dockerfile not verified in the development environment, no
+  independent security audit, one residual unmaintained-dependency
+  warning (fxhash).
+
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Every subsystem has a documented contract (README in its directory) and independently testable implementation.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests, the PR
+process, and good-first-issue guidance, [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md),
+and [GOVERNANCE.md](GOVERNANCE.md) (single maintainer: Polash).
+Every subsystem has a documented contract (README in its directory)
+and independently testable implementation. Security problems:
+[SECURITY.md](SECURITY.md), never a public issue.
 
 ## License
 
