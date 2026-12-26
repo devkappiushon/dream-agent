@@ -14,7 +14,12 @@ Semantic Versioning once it reaches 1.0.0.
   `CONTRIBUTING.md` (setup, tests, good-first-issue funnel);
   README status/security-model updates; release workflow archive
   names now follow the pushed tag instead of a hardcoded 1.0.0.
-  No runtime behaviour change.
+  Windows build fixes from the first release-workflow run:
+  Unix-only process-group code in `runtimes/containers` and
+  0600-permission code in `core/remote` are now `cfg(unix)`-gated
+  with honest Windows fallbacks (direct-child kill on timeout;
+  no ACL tightening yet). Release matrix no longer cancels the
+  other platforms when one fails.
 ## [1.0.1] — 2026-12-21 — Security/correctness audit (wave 4)
 
 Systematic audit of the Rust core, Lua/WASM runtimes, tools, API/MCP,

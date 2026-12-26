@@ -20,6 +20,7 @@
 
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -42,9 +43,12 @@ impl Remote {
 /// a failure to chmod must not stop loading or saving the registry,
 /// but a missing file is not an error either.
 fn ensure_private(path: &Path) {
+    #[cfg(unix)]
     if path.exists() {
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
+    #[cfg(not(unix))]
+    let _ = path; // No 0600 equivalent applied yet on Windows (ACLs).
 }
 
 /// The persisted remote registry: `<data_dir>/remotes.json`.
@@ -72,12 +76,11 @@ impl RemoteRegistry {
         }
         // Tokens live in this file: create/write it 0600, never
         // the 0644 default.
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&self.path)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options.open(&self.path)?;
         use std::io::Write;
         file.write_all(serde_json::to_string_pretty(&self.remotes)?.as_bytes())?;
         // Mode on open only applies at creation: tighten an
@@ -250,6 +253,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn registry_file_is_private_0600() {
         use std::os::unix::fs::PermissionsExt;

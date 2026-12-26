@@ -364,7 +364,12 @@ impl Sandbox {
         // child and a forked helper would keep running with host
         // access.
         // SAFETY: setsid() is async-signal-safe; the closure runs
-        // between fork and exec in the child.
+        // between fork and exec in the child. Unix-only: on Windows
+        // there is no session/process-group equivalent here, so the
+        // timeout path kills the direct child only (kill_on_drop
+        // backstop) and says so — grandchildren are not guaranteed
+        // to die on Windows yet.
+        #[cfg(unix)]
         unsafe {
             cmd.pre_exec(|| {
                 if libc::setsid() == -1 {
@@ -449,6 +454,7 @@ impl Sandbox {
                 // claim the kill once it actually happened.
                 let mut killed = false;
                 let mut kill_err = String::new();
+                #[cfg(unix)]
                 if let Some(pid) = child_pid {
                     // The child is the session/group leader (see
                     // pre_exec above), so its pid IS the pgid.
@@ -463,6 +469,17 @@ impl Sandbox {
                         } else {
                             kill_err = e.to_string();
                         }
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    // No process groups: kill the direct child.
+                    // Grandchildren may survive on Windows — a known
+                    // limit, not a silent claim.
+                    let _ = child_pid;
+                    match child.start_kill() {
+                        Ok(()) => killed = true,
+                        Err(e) => kill_err = e.to_string(),
                     }
                 }
                 // Reap the direct child; kill_on_drop(true) kills
