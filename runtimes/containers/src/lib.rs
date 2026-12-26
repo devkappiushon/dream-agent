@@ -844,6 +844,24 @@ mod tests {
     /// A sleep duration unique to this test invocation, used as the
     /// /proc cmdline marker above. (Tests run in parallel, so a
     /// fixed duration could collide with another test's sleeper.)
+
+    /// Backend for tests that assert host-visible behaviour (exit
+    /// codes, process kill): never Docker, whose container hides
+    /// processes from the host and lacks the test workspace.
+    fn test_backend() -> SandboxBackend {
+        if SandboxBackend::command_exists("bwrap") {
+            SandboxBackend::Bubblewrap
+        } else {
+            SandboxBackend::RestrictedProcess
+        }
+    }
+
+    fn test_sandbox(ws: PathBuf) -> Sandbox {
+        let mut cfg = SandboxConfig::new(ws);
+        cfg.allow_weak_sandbox = true;
+        Sandbox::with_backend(cfg, test_backend())
+    }
+
     fn unique_sleep_secs() -> u64 {
         30_000 + N.fetch_add(1, Ordering::SeqCst) % 997
     }
@@ -853,8 +871,8 @@ mod tests {
         let (ws, _base) = tmp_ws();
         let mut cfg = SandboxConfig::new(ws);
         cfg.timeout_secs = 1;
-        let backend = SandboxBackend::detect();
-        let sb = Sandbox::with_backend(cfg, backend);
+        cfg.allow_weak_sandbox = true;
+        let sb = Sandbox::with_backend(cfg, test_backend());
         // Distinctive sleep duration doubles as the /proc marker.
         let secs = unique_sleep_secs();
         let marker = secs.to_string();
@@ -986,7 +1004,7 @@ mod tests {
     #[tokio::test]
     async fn sandbox_reports_exit_codes() {
         let (ws, _base) = tmp_ws();
-        let sb = Sandbox::new(SandboxConfig::new(ws));
+        let sb = test_sandbox(ws);
         let ok = sb.run("/usr/bin/true", &[]).await.unwrap();
         assert!(ok.success);
         assert_eq!(ok.exit_code, Some(0));
@@ -998,7 +1016,7 @@ mod tests {
     #[tokio::test]
     async fn sandbox_refuses_blocklisted_programs() {
         let (ws, _base) = tmp_ws();
-        let sb = Sandbox::new(SandboxConfig::new(ws));
+        let sb = test_sandbox(ws);
         assert!(sb
             .run("rm", &["-rf".to_string(), "/".to_string()])
             .await
