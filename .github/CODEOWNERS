@@ -1,0 +1,12 @@
+# Every PR is hostile until proven otherwise. The owner reviews
+# all changes to CI, security policy and trust boundaries.
+.github/workflows/ @problemsolver-web
+.github/dependabot.yml @problemsolver-web
+.cargo/ @problemsolver-web
+SECURITY.md @problemsolver-web
+docs/SECURITY-AUDIT-1.0.md @problemsolver-web
+core/permissions/ @problemsolver-web
+protocols/api/ @problemsolver-web
+protocols/mcp/ @problemsolver-web
+runtimes/ @problemsolver-web
+Dockerfile @problemsolver-web

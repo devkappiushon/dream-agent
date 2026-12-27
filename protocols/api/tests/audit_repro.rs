@@ -82,3 +82,59 @@ async fn observe_mode_blocks_mutating_endpoints() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn observe_mode_blocks_every_mutating_post_but_allows_read_only() {
+    // Every POST route in the router must be refused in Observe
+    // mode except the read-only allowlist. /v1/run was missing
+    // from the old denylist.
+    for path in [
+        "/v1/run",
+        "/v1/skills/run",
+        "/v1/skills/test",
+        "/v1/workflows/run",
+        "/v1/workflows/save",
+        "/v1/voice/transcribe",
+        "/v1/schedules",
+        "/v1/schedules/run-now",
+        "/v1/remotes",
+        "/v1/remote/run",
+        "/v1/some-future-endpoint",
+    ] {
+        let d = tmp();
+        let app = dream_api::ApiServer::new_with_token("127.0.0.1:0", "observe", None)
+            .with_data_dir(d.clone())
+            .with_workspace(d)
+            .router();
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "POST {path}");
+    }
+    // Read-only POSTs still work in Observe mode.
+    let d = tmp();
+    let app = dream_api::ApiServer::new_with_token("127.0.0.1:0", "observe", None)
+        .with_data_dir(d.clone())
+        .with_workspace(d)
+        .router();
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/plan")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"goal":"read the code"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}

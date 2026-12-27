@@ -115,6 +115,13 @@ protected API from the browser). Verified by reading
 `token_auth_rejects_without_a_bearer_token`.
 
 Notes (not findings):
+
+> **Correction (2026-12-27):** two notes below are superseded —
+> `--expose` without a token is now *refused* (fails closed,
+> `--i-understand-the-risk` overrides), and permissive CORS was
+> removed (only `/health` keeps it). The Observe read-only tool
+> count is now 9, and the mutating-Git guard covers five tools
+> (incl. `git_branch`). See SECURITY.md for current behaviour.
 - Without a token the API binds to localhost only; `--expose`
   without a token prints a loud warning. There is no rate
   limiting, no multi-user support, and no TLS — localhost or a

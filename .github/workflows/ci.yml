@@ -4,13 +4,17 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-27
         with:
+          toolchain: stable
           components: rustfmt, clippy
       - name: Format check
         run: cargo fmt --all -- --check
@@ -34,9 +38,12 @@ jobs:
 
   audit:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-27
+        with:
+          toolchain: stable
+      # Blocking: any advisory or unallowlisted warning fails CI.
+      # Sole allowlist entry: fxhash RUSTSEC-2025-0057 (.cargo/audit.toml).
       - run: cargo install cargo-audit --locked
-      - run: cargo audit
+      - run: cargo audit --deny warnings

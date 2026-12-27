@@ -97,6 +97,10 @@ fn tls_config() -> Arc<rustls::ClientConfig> {
     // Pin ring explicitly: ureq enables aws-lc-rs too, so rustls
     // cannot pick a process default on its own (it panics if asked
     // to guess with both features on).
+    // rustls 0.23.49+ deprecates this in favour of aws-lc-rs; ring
+    // is kept deliberately (no aws-lc build dependency). The
+    // provider is still fully supported for TLS 1.2/1.3.
+    #[allow(deprecated)]
     let provider = rustls::crypto::ring::default_provider();
     Arc::new(
         rustls::ClientConfig::builder_with_provider(Arc::new(provider))

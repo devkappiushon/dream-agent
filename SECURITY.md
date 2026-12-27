@@ -73,9 +73,14 @@ changing security settings have appropriate safeguards.
   so a load balancer can check liveness, and `GET /` serves the
   dashboard HTML (which contains no data — it calls the protected
   API). The token comparison is constant-time (fixed in 1.0.0).
-- Without a token the API binds to localhost only. `dream serve
-  --expose` binds `0.0.0.0:8080` and prints a loud warning that a
-  token is required. Do not expose the API publicly without one.
+- Without a token the API binds to localhost only. Any
+  non-loopback bind (`dream serve --expose`, or `--addr` with a
+  non-loopback address) is **refused** without `DREAM_API_TOKEN`
+  unless `--i-understand-the-risk` is passed explicitly; an empty
+  token fails closed. No permissive CORS (only public `/health`
+  allows cross-origin reads). In Observe mode every mutating
+  `POST` endpoint is refused (allowlist: `/v1/plan`,
+  `/v1/workflows/validate`, `/mcp/messages`).
 - There is no rate limiting, no multi-user support, and no TLS on
   the API itself — run it on localhost or behind a reverse proxy
   that provides TLS.
@@ -83,8 +88,8 @@ changing security settings have appropriate safeguards.
 ## MCP server (Observe mode)
 
 - The MCP server exposes the tool registry with permission checks.
-  In Observe mode it lists and runs exactly the 10 read-only tools;
-  mutating Git tools (`git_commit`, `git_push`, `git_pull`,
+  In Observe mode it lists and runs exactly the 9 read-only tools;
+  mutating Git tools (`git_branch`, `git_commit`, `git_push`, `git_pull`,
   `git_pr`) are excluded by a name-level guard in both the listing
   and the execution handler, because the `Git` category is coarse
   (it covers read-only `git_status` too). Re-verified in the 1.0.0

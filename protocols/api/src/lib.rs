@@ -334,18 +334,15 @@ async fn auth(
     // inside the runtime: mutating endpoints are refused outright.
     if state.mode == "observe" && req.method() == axum::http::Method::POST {
         let path = req.uri().path();
-        const MUTATING: &[&str] = &[
-            "/v1/skills/run",
-            "/v1/skills/test",
-            "/v1/workflows/run",
-            "/v1/workflows/save",
-            "/v1/voice/transcribe",
-            "/v1/schedules",
-            "/v1/schedules/run-now",
-            "/v1/remotes",
-            "/v1/remote/run",
-        ];
-        if MUTATING.contains(&path) {
+        // Allowlist, not denylist: every POST is refused in Observe
+        // mode except these provably read-only ones (pure planning,
+        // workflow validation, and MCP messages — the MCP layer
+        // itself refuses mutating tools in Observe mode). A new
+        // mutating endpoint is therefore blocked by default instead
+        // of leaking until someone updates a denylist (the old list
+        // missed /v1/run).
+        const READ_ONLY_POST: &[&str] = &["/v1/plan", "/v1/workflows/validate", "/mcp/messages"];
+        if !READ_ONLY_POST.contains(&path) {
             return (
                 StatusCode::FORBIDDEN,
                 Json(serde_json::json!({"error": "observe mode is read-only; this endpoint mutates state"})),

@@ -14,9 +14,10 @@
 #   there); build it on a machine with Docker and report the result.
 # - The image has never been pushed to any registry; there is no
 #   official published image.
-# - `dream serve` inside the container binds 0.0.0.0:8080. Set
-#   DREAM_API_TOKEN (see below) before exposing the port beyond
-#   localhost; without a token the API is unauthenticated.
+# - `dream serve` inside the container binds 0.0.0.0:8080 and is
+#   REFUSED without DREAM_API_TOKEN (non-loopback bind fails
+#   closed); set DREAM_API_TOKEN before running, or pass
+#   --i-understand-the-risk to expose it unauthenticated.
 # - Bubblewrap is installed so the sandbox backend works inside
 #   the container when it is run privileged enough for user
 #   namespaces; otherwise the restricted-process fallback applies
@@ -34,9 +35,16 @@ RUN apt-get update \
         ca-certificates git curl bubblewrap \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /build/target/release/dream /usr/local/bin/dream
+# Non-root runtime user; owns only its workspace + data dir.
+RUN useradd --create-home --uid 10001 dream \
+    && mkdir -p /workspace /home/dream/.local/share/dream-agent \
+    && chown -R dream:dream /workspace /home/dream
 # The workspace the agent works in. Its data directory is
 # ~/.local/share/dream-agent inside the container (override with
 # --data-dir); there is no DREAM_DATA_DIR variable.
 WORKDIR /workspace
+USER dream
 EXPOSE 8080
+# Requires DREAM_API_TOKEN (see header note).
+HEALTHCHECK --interval=30s --timeout=3s CMD curl -fs http://127.0.0.1:8080/health || exit 1
 CMD ["dream", "serve", "--addr", "0.0.0.0:8080"]

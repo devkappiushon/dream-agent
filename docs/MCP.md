@@ -30,7 +30,7 @@ checks** (`McpServer::with_registry`). What it lists and runs
 depends on the CLI's mode:
 
 - **Observe** (default for `dream mcp serve` when `--mode observe`
-  is given): only the 10 read-only tools are listed and runnable —
+  is given): only the 9 read-only tools are listed and runnable —
   `fs_read`, `fs_list`, `fs_search`, `fs_compare`, `git_status`,
   `git_log`, `git_diff`, `git_branch`, `git_conflicts`,
   `calculator`. A mutating call is refused with a clear error.

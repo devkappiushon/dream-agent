@@ -113,3 +113,15 @@ cargo audit                                # report-only in CI; fix what you can
 Use the bug-report issue template: Dream Agent version
 (`dream --version`), OS, Rust version, the exact command, and logs
 with any API keys removed.
+
+## Merge gate
+
+`main` is protected by the `protect-main` ruleset: no deletion, no
+force-push, and pull requests must pass the required status checks
+(`test`, `audit`, `CodeQL`) with code-owner review for workflows,
+security policy and trust-boundary paths (see `.github/CODEOWNERS`).
+Every PR — Dependabot included — gets a line-by-line review, secret
+scan, dependency/lockfile audit and hidden-behaviour check before
+merge (checklist in the PR template). The repository owner has a
+ruleset bypass so solo maintainer work is never blocked; the bypass
+is for the owner only and is not a substitute for the checks above.

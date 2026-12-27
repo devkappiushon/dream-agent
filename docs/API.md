@@ -17,16 +17,20 @@ dream dashboard             # same as serve --open
 # With token auth (recommended before exposing the port anywhere)
 DREAM_API_TOKEN=secret dream serve
 
-# Expose on the network (Phase 7): binds 0.0.0.0:8080 and warns loudly
-dream serve --expose          # requires DREAM_API_TOKEN for real safety
+# Expose on the network: binds 0.0.0.0:8080. REFUSED without
+# DREAM_API_TOKEN (fails closed) unless --i-understand-the-risk.
+dream serve --expose
 ```
 
 When `DREAM_API_TOKEN` is set, every `/v1/*` and `/mcp/*` route
 requires `Authorization: Bearer <token>`; `/health` stays open so a
 load balancer can check liveness. Without a token the API is
 unauthenticated — it binds to localhost only, and the server says so
-on startup. CORS is permissive (the API is a localhost service for
-the local dashboard); token auth still applies.
+on startup. Any non-loopback bind (via `--expose` or `--addr`) is
+refused without a token unless `--i-understand-the-risk` is passed
+explicitly; an empty `DREAM_API_TOKEN` fails closed (refuses every
+request). There is no permissive CORS: only the public `/health`
+route allows cross-origin reads.
 
 ## Routes
 
@@ -86,7 +90,7 @@ The API serves MCP (2026 spec, protocol `2026-03-19`) over SSE:
    and returns `202 Accepted`. The response arrives on the SSE
    stream as `event: message` / `data: {jsonrpc response}`.
 3. The MCP server behind it is the full tool registry in **Observe
-   mode**: only the 10 read-only tools are listed and runnable
+   mode**: only the 9 read-only tools are listed and runnable
    (`fs_read`, `fs_list`, `fs_search`, `fs_compare`, `git_status`,
    `git_log`, `git_diff`, `git_branch`, `git_conflicts`,
    `calculator`). A mutating call is refused with a clear error.

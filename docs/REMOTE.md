@@ -35,12 +35,12 @@ dream remote remove office
 dream serve --expose
 ```
 
-Binds `0.0.0.0:8080` so other machines can reach it, and prints
-a loud warning: without `DREAM_API_TOKEN` the exposed API is
-unauthenticated and anyone on the network can run goals on the
-machine. Set `DREAM_API_TOKEN` (Bearer auth on every `/v1/*` and
-`/mcp/*` route) before exposing in earnest. The default
-`dream serve` binds localhost only.
+Binds `0.0.0.0:8080` so other machines can reach it. Without
+`DREAM_API_TOKEN` the server **refuses to start** (non-loopback
+binds fail closed) unless `--i-understand-the-risk` is passed —
+in which case the exposed API is unauthenticated and anyone on
+the network can run goals on the machine. Set `DREAM_API_TOKEN`
+before exposing. The default `dream serve` binds localhost only.
 
 ## Distributed teams
 

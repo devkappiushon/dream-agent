@@ -1,0 +1,10 @@
+# cargo-audit allowlist. CI runs `cargo audit --deny warnings`
+# (blocking); this is the ONLY ignored advisory.
+#
+# RUSTSEC-2025-0057: fxhash 0.2.1 unmaintained (warning, no CVE, no
+# fixed upgrade). Transitive only: wasmtime -> fxprof-processed-profile
+# -> fxhash. Revisit/expiry: remove this entry when wasmtime is
+# upgraded past the fxprof version that drops fxhash, or by
+# 2027-06-30, whichever comes first — do not extend silently.
+[advisories]
+ignore = ["RUSTSEC-2025-0057"]

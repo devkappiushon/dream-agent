@@ -140,8 +140,8 @@ dream serve --open
 This serves the web dashboard at http://127.0.0.1:8080 with the
 HTTP API behind it. It binds to localhost only. If you need
 another machine to reach it, use `dream serve --expose` **with**
-`DREAM_API_TOKEN` set — without a token the API would be
-unauthenticated on your network.
+`DREAM_API_TOKEN` set — without a token the server refuses the
+non-loopback bind (unless `--i-understand-the-risk` is passed).
 
 ## Modes: what the agent may do
 

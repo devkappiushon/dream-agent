@@ -1076,7 +1076,11 @@ mod tests {
     #[test]
     fn server_tools_come_from_the_registry_and_observe_is_read_only() {
         let observe = server_tools();
-        assert!(!observe.is_empty());
+        assert_eq!(
+            observe.len(),
+            9,
+            "read-only tool count changed; update docs/SECURITY.md"
+        );
         assert!(observe.iter().any(|t| t.name == "fs_read"));
         assert!(observe.iter().any(|t| t.name == "calculator"));
         assert!(observe.iter().any(|t| t.name == "git_status"));
